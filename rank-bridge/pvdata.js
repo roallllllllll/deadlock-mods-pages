@@ -525,7 +525,7 @@ var DLRPV = (function () {
 	// Personal records of the normal games (counted; f.hero: one hero's): [key, value, match id (<= 0: a game match
 	// without its id), hero, start, win]. Kills / assists / deaths / last hits only from matches with them known (not the
 	// game's own ones, unless the mod saw their scoreboard: M.nat 2); souls, length and streaks from every match. Keys:
-	// k most kills, a most assists, d0 fewest deaths in a win of 20+ min, nw most souls, spm most souls a minute (15+
+	// k most kills, a most assists, nw most souls, spm most souls a minute (15+
 	// min), lh most last hits, dur longest match, fw fastest win (12+ min, nobody left), rp most rank points in one
 	// match, ws / ls longest win / loss streak (value: games; match id, hero, start: its last game; win: start of its
 	// first game).
@@ -542,7 +542,6 @@ var DLRPV = (function () {
 			if (kda) {
 				put("k", m[M.k], m, more);
 				put("a", m[M.a], m, more);
-				if (m[M.win] && mins >= 20) put("d0", m[M.d], m, function (v, o, x, y) { return v < o || (v === o && x[M.k] + x[M.a] > y[M.k] + y[M.a]); });
 				if (!m[M.nat]) put("lh", m[M.lh], m, more);
 			}
 			put("nw", m[M.nw], m, more);
@@ -566,6 +565,30 @@ var DLRPV = (function () {
 			if (s[1] && s[1].n >= 2) out.push([s[0], s[1].n, s[1].last[M.id], s[1].last[M.hero], s[1].last[M.t], s[1].first]);
 		});
 		return out;
+	}
+
+	// Records the match history can't give (healing and objective damage come with a match's details only): one
+	// deadlock-api SQL query over all of the player's normal games with details (DuckDB syntax; ~20 s; the SQL endpoint
+	// allows 2 requests a minute per IP, so its own cooldown family "sql", and kept RCX_KEEP). [[key, value, match id,
+	// hero, start, win]] for heal (most healing) and obj (most objective damage); [] when there is none.
+	var RCX_KEEP = 24 * HOUR;
+	function recordsSql(acc, hero) {
+		acc = String(acc);
+		hero = Math.max(0, Math.floor(Number(hero) || 0));
+		if (!/^\d+$/.test(acc)) return Promise.reject("account");
+		return cached("dlr_pv_rcx_" + acc + "_" + hero, RCX_KEEP, function () {
+			var q = "SELECT arg_max(match_id, h) AS hm, max(h) AS hv, arg_max(hero_id, h) AS hh, arg_max(epoch(start_time), h) AS ht, " +
+				"arg_max(won, h) AS hw, arg_max(match_id, o) AS om, max(o) AS ov, arg_max(hero_id, o) AS oh, " +
+				"arg_max(epoch(start_time), o) AS ot, arg_max(won, o) AS ow FROM (SELECT match_id, hero_id, start_time, won, " +
+				"\"stats.player_healing\"[-1] AS h, \"stats.boss_damage\"[-1] AS o FROM match_player WHERE account_id = " + acc +
+				" AND game_mode = 'Normal' AND match_mode IN ('Unranked', 'Ranked', 'NewPlayerPlacement')" + (hero ? " AND hero_id = " + hero : "") + ")";
+			return DLRPage.get("/v1/sql?query=" + encodeURIComponent(q), "sql").then(function (d) {
+				var r = (d || [])[0] || {}, out = [];
+				if (r.hv > 0) out.push(["heal", Math.round(r.hv), r.hm || 0, r.hh || 0, Math.round(r.ht || 0), r.hw ? 1 : 0]);
+				if (r.ov > 0) out.push(["obj", Math.round(r.ov), r.om || 0, r.oh || 0, Math.round(r.ot || 0), r.ow ? 1 : 0]);
+				return out;
+			});
+		});
 	}
 
 	// rank points won / lost per hero in ranked matches (season: "all", "cur" or a season number): { hero: [points,
@@ -840,7 +863,8 @@ var DLRPV = (function () {
 	// souls, last hits, denies, hero damage, damage taken, damage mitigated, healing, self healing, accuracy, crit rate,
 	// buffs a minute, souls from lane creeps, jungle, kills and assists, objectives, other] (y: null when deadlock-api
 	// has no such match of his) }; vsRankHeroes -> [[hero, your games, wins, k, d, a, souls, hero damage, their games,
-	// wins, k, d, a, souls, hero damage]] (k .. hero damage a game; your VR_HEROES most played heroes in that time)
+	// wins, k, d, a, souls, hero damage]] (k .. hero damage a game; your VR_HEROES most played heroes in that time) as rows,
+	// and rank: { hero: [their games, wins, k, d, a, souls, hero damage] } for every hero
 	var VR_DAYS = 60, VR_MIN = 10, VR_KEEP = 12 * HOUR, VR_HEROES = 6;
 	function vrSince() {
 		return Math.floor(Date.now() / DAYMS) * 86400 - VR_DAYS * 86400;
@@ -903,13 +927,17 @@ var DLRPV = (function () {
 		});
 		function r1(x) { return Math.round(x * 10) / 10; }
 		return Promise.all([mine, rank]).then(function (x) {
-			return (x[0] || []).filter(function (h) { return h.matches_played > 0; }).sort(function (a, b) { return b.matches_played - a.matches_played; })
+			// (rank: every hero's [games, wins, k, d, a, souls, hero damage] (a game) for the Vanilla view, whose heroes are
+			// the game's most played ones)
+			var rk = {};
+			Object.keys(x[1] || {}).forEach(function (h) { var o = x[1][h]; rk[h] = [o[0], o[1], r1(o[2]), r1(o[3]), r1(o[4]), Math.round(o[5]), Math.round(o[6])]; });
+			return { rank: rk, rows: (x[0] || []).filter(function (h) { return h.matches_played > 0; }).sort(function (a, b) { return b.matches_played - a.matches_played; })
 				.slice(0, VR_HEROES).map(function (h) {
 					var n = h.matches_played, per = (h.time_played || 0) / 60 / n, o = x[1][h.hero_id] || [0, 0, 0, 0, 0, 0, 0];
 					return [h.hero_id, n, h.wins || 0, r1((h.kills || 0) / n), r1((h.deaths || 0) / n), r1((h.assists || 0) / n),
 						Math.round((h.networth_per_min || 0) * per), Math.round((h.damage_per_min || 0) * per),
 						o[0], o[1], r1(o[2]), r1(o[3]), r1(o[4]), Math.round(o[5]), Math.round(o[6])];
-				});
+				}) };
 		});
 	}
 
@@ -1202,5 +1230,5 @@ var DLRPV = (function () {
 	return { M: M, history: history, rankHistory: rankHistory, matches: matches, streaks: streaks, row: row, summary: summary, builds: builds, cachedBuilds: cachedBuilds, matchStats: matchStats, heroStats: heroStats,
 		stats: stats, deathModel: deathModel, withKda: withKda, best: best, rankPoints: rankPoints, itemStats: itemStats, mates: mates, mateHeroes: mateHeroes, sortMatches: sortMatches, fillStats: fillStats, counted: counted, keepHistory: keepHistory, readKept: readKept,
 		keepNatives: keepNatives, natives: natives, withNatives: withNatives, dayCounts: dayCounts,
-		itemCards: itemCards, compactItem: compactItem, habits: habits, records: records, vsRank: vsRank, vsRankHeroes: vsRankHeroes };
+		itemCards: itemCards, compactItem: compactItem, habits: habits, records: records, vsRank: vsRank, vsRankHeroes: vsRankHeroes, recordsSql: recordsSql };
 })();
