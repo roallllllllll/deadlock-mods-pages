@@ -483,6 +483,91 @@ var DLRPV = (function () {
 		});
 	}
 
+	// ---------- habits and records (stats tab) ----------
+	// Habits of the normal games (counted): win % by the hour the match started (this browser's clock: the computer the
+	// game runs on), by weekday, by the match's place in its session (matches less than SESSION_GAP apart, end to start),
+	// after a win / a loss / 2+ losses in a row in the same session, and by match length. Sessions are cut from all the
+	// normal games; f.hero then keeps one hero's games. { tod: [[games, wins]] 6-12, 12-18, 18-24, 0-6 h; wd: Mon..Sun;
+	// sp: 1st, 2nd, 3rd, 4th+ game of a session; af: after a win, after a loss, after 2+ losses; ln: under 25, 25-35,
+	// 35-45, 45+ min; ns: sessions, n: games }
+	var SESSION_GAP = 3600;
+	function habits(list, f) {
+		var hero = f && f.hero, out = { tod: z(4), wd: z(7), sp: z(4), af: z(3), ln: z(4), ns: 0, n: 0 }, end = 0, pos = 0, run = 0;
+		function z(n) { var a = []; for (var i = 0; i < n; i++) a.push([0, 0]); return a; }
+		function add(a, i, w) { a[i][0]++; a[i][1] += w; }
+		var sessions = {};
+		list.filter(counted).slice().reverse().forEach(function (m) {
+			var t = m[M.t], w = m[M.win] ? 1 : 0;
+			if (!t) return;
+			// (run: +n wins / -n losses in a row so far in this session)
+			if (!end || t - end > SESSION_GAP) { pos = 0; run = 0; out.ns++; }
+			pos++;
+			end = t + (m[M.dur] || 0);
+			if (!hero || m[M.hero] === hero) {
+				var d = new Date(t * 1000), h = d.getHours(), mins = (m[M.dur] || 0) / 60;
+				out.n++;
+				sessions[out.ns] = 1;
+				add(out.tod, h >= 6 && h < 12 ? 0 : h >= 12 && h < 18 ? 1 : h >= 18 ? 2 : 3, w);
+				add(out.wd, (d.getDay() + 6) % 7, w);
+				add(out.sp, Math.min(pos, 4) - 1, w);
+				if (run > 0) add(out.af, 0, w);
+				else if (run === -1) add(out.af, 1, w);
+				else if (run <= -2) add(out.af, 2, w);
+				if (mins > 0) add(out.ln, mins < 25 ? 0 : mins < 35 ? 1 : mins < 45 ? 2 : 3, w);
+			}
+			run = w ? (run > 0 ? run + 1 : 1) : (run < 0 ? run - 1 : -1);
+		});
+		// (with one hero: the sessions that had a game on him)
+		if (hero) out.ns = Object.keys(sessions).length;
+		return out;
+	}
+
+	// Personal records of the normal games (counted; f.hero: one hero's): [key, value, match id (<= 0: a game match
+	// without its id), hero, start, win]. Kills / assists / deaths / last hits only from matches with them known (not the
+	// game's own ones, unless the mod saw their scoreboard: M.nat 2); souls, length and streaks from every match. Keys:
+	// k most kills, a most assists, d0 fewest deaths in a win of 20+ min, nw most souls, spm most souls a minute (15+
+	// min), lh most last hits, dur longest match, fw fastest win (12+ min, nobody left), rp most rank points in one
+	// match, ws / ls longest win / loss streak (value: games; match id, hero, start: its last game; win: start of its
+	// first game).
+	function records(list, f) {
+		var hero = f && f.hero, best = {}, sel = list.filter(function (m) { return counted(m) && (!hero || m[M.hero] === hero); });
+		function put(key, v, m, better) {
+			if (typeof v !== "number" || !isFinite(v)) return;
+			var b = best[key];
+			if (!b || better(v, b[1], m, b[6])) best[key] = [key, v, m[M.id], m[M.hero], m[M.t], m[M.win] ? 1 : 0, m];
+		}
+		function more(v, o) { return v > o; }
+		sel.forEach(function (m) {
+			var kda = m[M.nat] !== 1, mins = (m[M.dur] || 0) / 60;
+			if (kda) {
+				put("k", m[M.k], m, more);
+				put("a", m[M.a], m, more);
+				if (m[M.win] && mins >= 20) put("d0", m[M.d], m, function (v, o, x, y) { return v < o || (v === o && x[M.k] + x[M.a] > y[M.k] + y[M.a]); });
+				if (!m[M.nat]) put("lh", m[M.lh], m, more);
+			}
+			put("nw", m[M.nw], m, more);
+			if (mins >= 15 && m[M.nw]) put("spm", Math.round(m[M.nw] / mins), m, more);
+			put("dur", m[M.dur], m, more);
+			if (m[M.win] && mins >= 12 && !m[M.left]) put("fw", m[M.dur], m, function (v, o) { return v < o; });
+			if (m[M.mode] === 4 && !m[M.nat] && typeof m[M.delta] === "number" && m[M.delta] > 0) put("rp", m[M.delta], m, more);
+		});
+		// streaks, oldest first
+		var cur = null, ws = null, ls = null;
+		sel.slice().reverse().forEach(function (m) {
+			var w = m[M.win] ? 1 : 0;
+			if (!cur || cur.w !== w) cur = { w: w, n: 0, first: m[M.t] };
+			cur.n++;
+			cur.last = m;
+			var top = w ? ws : ls;
+			if (!top || cur.n > top.n) { var c = { w: w, n: cur.n, first: cur.first, last: m }; if (w) ws = c; else ls = c; }
+		});
+		var out = Object.keys(best).map(function (k) { return best[k].slice(0, 6); });
+		[["ws", ws], ["ls", ls]].forEach(function (s) {
+			if (s[1] && s[1].n >= 2) out.push([s[0], s[1].n, s[1].last[M.id], s[1].last[M.hero], s[1].last[M.t], s[1].first]);
+		});
+		return out;
+	}
+
 	// rank points won / lost per hero in ranked matches (season: "all", "cur" or a season number): { hero: [points,
 	// ranked games with points known] }
 	function rankPoints(list, season) {
@@ -742,6 +827,89 @@ var DLRPV = (function () {
 						Math.round((x.last_hits_per_min || 0) * mins), Math.round((x.denies_per_match || 0) * x.matches_played)];
 				}).sort(function (a, b) { return b[1] - a[1]; });
 			});
+		});
+	}
+
+	// ---------- you vs your rank (showcase tab) ----------
+	// The player's per-match averages next to the average player in matches of his rank (the whole tier: matches whose
+	// average badge is tier*10+1 .. tier*10+6; tier 0: every normal match), both over the last VR_DAYS days (the player's
+	// side all time when he has fewer than VR_MIN matches in them). deadlock-api's analytics, which only count matches
+	// with full details, so the player's match count here is lower than elsewhere. The rank side is the same for every
+	// player of that tier and is kept VR_KEEP (those queries read a lot of deadlock-api's data: its rate limit).
+	// vsRank -> { b: tier, all: 1 when the player's side is all time, y / r: [matches, length s, kills, deaths, assists,
+	// souls, last hits, denies, hero damage, damage taken, damage mitigated, healing, self healing, accuracy, crit rate,
+	// buffs a minute, souls from lane creeps, jungle, kills and assists, objectives, other] (y: null when deadlock-api
+	// has no such match of his) }; vsRankHeroes -> [[hero, your games, wins, k, d, a, souls, hero damage, their games,
+	// wins, k, d, a, souls, hero damage]] (k .. hero damage a game; your VR_HEROES most played heroes in that time)
+	var VR_DAYS = 60, VR_MIN = 10, VR_KEEP = 12 * HOUR, VR_HEROES = 6;
+	function vrSince() {
+		return Math.floor(Date.now() / DAYMS) * 86400 - VR_DAYS * 86400;
+	}
+	function vrBadges(tier) {
+		return tier > 0 ? "&min_average_badge=" + (tier * 10 + 1) + "&max_average_badge=" + (tier * 10 + 6) : "";
+	}
+	function vrRow(list) {
+		var g = (list || [])[0];
+		if (!g || !g.total_matches) return null;
+		function v(k) { return typeof g[k] === "number" && isFinite(g[k]) ? g[k] : 0; }
+		function r3(x) { return Math.round(x * 1000) / 1000; }
+		return [g.total_matches, v("avg_duration_s"), v("avg_kills"), v("avg_deaths"), v("avg_assists"), v("avg_net_worth"), v("avg_last_hits"),
+			v("avg_denies"), v("avg_player_damage"), v("avg_player_damage_taken"), v("avg_damage_mitigated"), v("avg_player_healing"),
+			v("avg_self_healing"), v("avg_accuracy"), v("avg_crit_rate"), v("avg_permanent_buffs_per_min"),
+			v("avg_gold_lane_creep") + v("avg_gold_lane_creep_orbs"),
+			v("avg_gold_neutral_creep") + v("avg_gold_neutral_creep_orbs"),
+			v("avg_gold_player") + v("avg_gold_player_orbs") + v("avg_gold_assists"),
+			v("avg_gold_boss") + v("avg_gold_boss_orb") + v("avg_gold_team_bonus"),
+			v("avg_gold_treasure") + v("avg_gold_breakable") + v("avg_gold_ability_assassinate") + v("avg_gold_item_goose_egg") +
+				v("avg_gold_item_trophy_collector") + v("avg_gold_item_cultist_sacrifice")].map(r3);
+	}
+	// the player's side: the last VR_DAYS days, or all time with too few matches in them ([row, all])
+	function vrMine(acc) {
+		var since = vrSince();
+		return cached("dlr_pv_vry_" + acc, 30 * MIN, function () {
+			return api("/v1/analytics/game-stats?game_mode=normal&account_ids=" + acc + "&min_unix_timestamp=" + since).then(function (d) {
+				var y = vrRow(d);
+				if (y && y[0] >= VR_MIN) return [y, 0];
+				return api("/v1/analytics/game-stats?game_mode=normal&account_ids=" + acc).then(function (d2) { return [vrRow(d2), 1]; });
+			});
+		});
+	}
+	function vsRank(acc, tier) {
+		tier = Math.max(0, Math.min(11, Math.floor(Number(tier) || 0)));
+		var since = vrSince();
+		var rank = cached("dlr_pv_vrr_" + tier, VR_KEEP, function () {
+			return api("/v1/analytics/game-stats?game_mode=normal&min_unix_timestamp=" + since + vrBadges(tier)).then(vrRow);
+		});
+		return Promise.all([vrMine(acc), rank]).then(function (x) {
+			return { b: tier, all: x[0][1], y: x[0][0], r: x[1] };
+		});
+	}
+	function vsRankHeroes(acc, tier, all) {
+		tier = Math.max(0, Math.min(11, Math.floor(Number(tier) || 0)));
+		var since = vrSince();
+		var mine = cached("dlr_pv_vrhy_" + acc + "_" + (all ? 1 : 0), 30 * MIN, function () {
+			return api("/v1/players/hero-stats?account_ids=" + acc + "&game_mode=normal" + (all ? "" : "&min_unix_timestamp=" + since));
+		});
+		var rank = cached("dlr_pv_vrhr_" + tier, VR_KEEP, function () {
+			return api("/v1/analytics/hero-stats?game_mode=normal&min_unix_timestamp=" + since + vrBadges(tier)).then(function (list) {
+				var out = {};
+				(list || []).forEach(function (h) {
+					var n = h.matches || 0;
+					if (n) out[h.hero_id] = [n, h.wins || 0, (h.total_kills || 0) / n, (h.total_deaths || 0) / n, (h.total_assists || 0) / n,
+						(h.total_net_worth || 0) / n, (h.total_player_damage || 0) / n];
+				});
+				return out;
+			});
+		});
+		function r1(x) { return Math.round(x * 10) / 10; }
+		return Promise.all([mine, rank]).then(function (x) {
+			return (x[0] || []).filter(function (h) { return h.matches_played > 0; }).sort(function (a, b) { return b.matches_played - a.matches_played; })
+				.slice(0, VR_HEROES).map(function (h) {
+					var n = h.matches_played, per = (h.time_played || 0) / 60 / n, o = x[1][h.hero_id] || [0, 0, 0, 0, 0, 0, 0];
+					return [h.hero_id, n, h.wins || 0, r1((h.kills || 0) / n), r1((h.deaths || 0) / n), r1((h.assists || 0) / n),
+						Math.round((h.networth_per_min || 0) * per), Math.round((h.damage_per_min || 0) * per),
+						o[0], o[1], r1(o[2]), r1(o[3]), r1(o[4]), Math.round(o[5]), Math.round(o[6])];
+				});
 		});
 	}
 
@@ -1034,5 +1202,5 @@ var DLRPV = (function () {
 	return { M: M, history: history, rankHistory: rankHistory, matches: matches, streaks: streaks, row: row, summary: summary, builds: builds, cachedBuilds: cachedBuilds, matchStats: matchStats, heroStats: heroStats,
 		stats: stats, deathModel: deathModel, withKda: withKda, best: best, rankPoints: rankPoints, itemStats: itemStats, mates: mates, mateHeroes: mateHeroes, sortMatches: sortMatches, fillStats: fillStats, counted: counted, keepHistory: keepHistory, readKept: readKept,
 		keepNatives: keepNatives, natives: natives, withNatives: withNatives, dayCounts: dayCounts,
-		itemCards: itemCards, compactItem: compactItem };
+		itemCards: itemCards, compactItem: compactItem, habits: habits, records: records, vsRank: vsRank, vsRankHeroes: vsRankHeroes };
 })();

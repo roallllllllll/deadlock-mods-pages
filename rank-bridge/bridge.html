@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=09341caa9c"></script><script src="playstyle.js?v=35b1800f2a"></script><script src="pvdata.js?v=84121af971"></script><script>
+<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=09341caa9c"></script><script src="playstyle.js?v=35b1800f2a"></script><script src="pvdata.js?v=b4a17d9ca2"></script><script>
 // Bridge page of the Deadlock rank mod, opened by the game in a hidden HTML panel (the game's HTML panels only open
 // http(s) pages, so it is hosted on GitHub Pages):
 //   bridge.html#job=<profile|ranks|allbadges|party>&p=<title prefix>&q=<request id>&acc=<account>|accs=<accounts>|f=..&e=..
@@ -546,7 +546,7 @@ var jobs = {
 	//   part=mh&hero=&mode=&res=&season=&sort=&dir=&from=&n=&wait=   summary of the whole history, then the filtered rows from..from+n (sorted)
 	//   part=b&ids=<match ids>                         final builds of those matches
 //   part=items&lang=&ids=<item ids>                 the shop's cards of those items
-	//   part=heroes&season=&mode= | part=mates&side=&season= | part=style | part=stats&hero= | part=rh&season= | part=ib&hero=
+	//   part=heroes&season=&mode= | part=mates&side=&season= | part=style | part=stats&hero= | part=rh&season= | part=ib&hero= | part=vr&tier=
 	pv: function (job) {
 		var P = job.P, acc = P.get("acc") || "", part = P.get("part");
 		function fail(e) { job.send({ k: "e", e: String(e) }, 1); }
@@ -633,6 +633,13 @@ var jobs = {
 		} else if (part === "ib") {
 			// the most built items with the win % with them (part=ib&hero=): kind "ib", [[item id, games, wins]]
 			DLRPV.itemStats(acc, Number(P.get("hero")) || 0).then(function (rows) { job.sendList("ib", rows, 1); }, fail);
+		} else if (part === "vr") {
+			// you vs your rank (part=vr&tier=): kind "vr", then the heroes as list "vrh" (pvdata.js vsRank / vsRankHeroes)
+			var vt = Number(P.get("tier")) || 0;
+			DLRPV.vsRank(acc, vt).then(function (r) {
+				job.send({ k: "vr", d: r }, 0);
+				return DLRPV.vsRankHeroes(acc, vt, r.all).then(function (h) { job.sendList("vrh", h, 1); }, function () { job.send({ k: "done" }, 1); });
+			}, fail);
 		} else if (part === "stats") {
 			// (first the win % by mode and the 5 best games, from the match history (with the game's own matches): kind
 			// "best", see pvdata.js best; none when the history can't be had)
@@ -643,6 +650,9 @@ var jobs = {
 			DLRPV.history(acc, false).then(function (h) {
 				var L = van ? DLRPV.withKda(DLRPV.withNatives(acc, h.d), kda) : h.d;
 				job.send({ k: "best", d: DLRPV.best(L, { hero: sh }) }, 0);
+				// (the records and habits cards under them: kinds "rc" and "hb", pvdata.js records / habits)
+				job.send({ k: "rc", d: DLRPV.records(L, { hero: sh }) }, 0);
+				job.send({ k: "hb", d: DLRPV.habits(L, { hero: sh }) }, 0);
 			}, function () { }).then(function () {
 				return DLRPV.stats(acc, sh);
 			}).then(function (r) { job.send({ k: "stats", d: r }, 1); }, fail);
