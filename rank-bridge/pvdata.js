@@ -455,7 +455,8 @@ var DLRPV = (function () {
 			var c = modeCode(m);
 			if (c === 10) c = 1;
 			if (md[c]) { md[c][1]++; md[c][2] += m[M.win]; }
-			if (counted(m) && !m[M.nat] && m[M.id] > 0 && (m[M.k] || 0) + (m[M.a] || 0) > 0) pool.push(m);
+			// (a game match with the K/D/A the mod saw in its scoreboard (withKda: M.nat 2) counts too)
+			if (counted(m) && m[M.nat] !== 1 && m[M.id] > 0 && (m[M.k] || 0) + (m[M.a] || 0) > 0) pool.push(m);
 		});
 		function kda(m) { return ((m[M.k] || 0) + (m[M.a] || 0)) / Math.max(1, m[M.d] || 0); }
 		pool.sort(function (a, b) { return kda(b) - kda(a) || (b[M.k] + b[M.a]) - (a[M.k] + a[M.a]) || b[M.t] - a[M.t]; });
@@ -467,6 +468,19 @@ var DLRPV = (function () {
 			bgr: rows(pool.filter(function (m) { return m[M.mode] === 4; })),
 			bgu: rows(pool.filter(function (m) { return m[M.mode] !== 4; }))
 		};
+	}
+
+	// the history with the K/D/A the game showed (kda: { match id: [k, d, a] }, from the mod) laid on the game's own
+	// matches deadlock-api lacks (those become M.nat 2: game matches with K/D/A known)
+	function withKda(list, kda) {
+		if (!kda) return list;
+		return list.map(function (m) {
+			var z = m[M.nat] === 1 && m[M.id] > 0 ? kda[m[M.id]] : null;
+			if (!z || z.length < 3) return m;
+			var c = m.slice();
+			c[M.k] = Number(z[0]) || 0; c[M.d] = Number(z[1]) || 0; c[M.a] = Number(z[2]) || 0; c[M.nat] = 2;
+			return c;
+		});
 	}
 
 	// rank points won / lost per hero in ranked matches (season: "all", "cur" or a season number): { hero: [points,
@@ -1013,7 +1027,7 @@ var DLRPV = (function () {
 	}
 
 	return { M: M, history: history, rankHistory: rankHistory, matches: matches, streaks: streaks, row: row, summary: summary, builds: builds, cachedBuilds: cachedBuilds, matchStats: matchStats, heroStats: heroStats,
-		stats: stats, deathModel: deathModel, best: best, rankPoints: rankPoints, itemStats: itemStats, mates: mates, mateHeroes: mateHeroes, sortMatches: sortMatches, fillStats: fillStats, counted: counted, keepHistory: keepHistory, readKept: readKept,
+		stats: stats, deathModel: deathModel, withKda: withKda, best: best, rankPoints: rankPoints, itemStats: itemStats, mates: mates, mateHeroes: mateHeroes, sortMatches: sortMatches, fillStats: fillStats, counted: counted, keepHistory: keepHistory, readKept: readKept,
 		keepNatives: keepNatives, natives: natives, withNatives: withNatives, dayCounts: dayCounts,
 		itemCards: itemCards, compactItem: compactItem };
 })();

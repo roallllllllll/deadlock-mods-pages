@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=09341caa9c"></script><script src="playstyle.js?v=35b1800f2a"></script><script src="pvdata.js?v=757c1100e0"></script><script>
+<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=09341caa9c"></script><script src="playstyle.js?v=35b1800f2a"></script><script src="pvdata.js?v=cce2527ac1"></script><script>
 // Bridge page of the Deadlock rank mod, opened by the game in a hidden HTML panel (the game's HTML panels only open
 // http(s) pages, so it is hosted on GitHub Pages):
 //   bridge.html#job=<profile|ranks|allbadges|party>&p=<title prefix>&q=<request id>&acc=<account>|accs=<accounts>|f=..&e=..
@@ -636,9 +636,13 @@ var jobs = {
 		} else if (part === "stats") {
 			// (first the win % by mode and the 5 best games, from the match history (with the game's own matches): kind
 			// "best", see pvdata.js best; none when the history can't be had)
-			var sh = Number(P.get("hero")) || 0;
+			// (src=van: with the game's own matches deadlock-api lacks, and the K/D/A the mod saw for them (kda); else
+			// deadlock-api's matches only)
+			var sh = Number(P.get("hero")) || 0, van = P.get("src") === "van", kda = null;
+			try { kda = JSON.parse(P.get("kda") || "null"); } catch (x) { kda = null; }
 			DLRPV.history(acc, false).then(function (h) {
-				job.send({ k: "best", d: DLRPV.best(DLRPV.withNatives(acc, h.d), { hero: sh }) }, 0);
+				var L = van ? DLRPV.withKda(DLRPV.withNatives(acc, h.d), kda) : h.d;
+				job.send({ k: "best", d: DLRPV.best(L, { hero: sh }) }, 0);
 			}, function () { }).then(function () {
 				return DLRPV.stats(acc, sh);
 			}).then(function (r) { job.send({ k: "stats", d: r }, 1); }, fail);
