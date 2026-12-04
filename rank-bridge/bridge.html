@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=09341caa9c"></script><script src="playstyle.js?v=35b1800f2a"></script><script src="pvdata.js?v=5d30400da0"></script><script>
+<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=09341caa9c"></script><script src="playstyle.js?v=35b1800f2a"></script><script src="pvdata.js?v=757c1100e0"></script><script>
 // Bridge page of the Deadlock rank mod, opened by the game in a hidden HTML panel (the game's HTML panels only open
 // http(s) pages, so it is hosted on GitHub Pages):
 //   bridge.html#job=<profile|ranks|allbadges|party>&p=<title prefix>&q=<request id>&acc=<account>|accs=<accounts>|f=..&e=..
@@ -597,6 +597,13 @@ var jobs = {
 			DLRPV.itemCards(P.get("lang") || "", iids).then(function (out) { job.sendMap("it", out, 1); }, fail);
 		} else if (part === "heroes") {
 			DLRPV.heroStats(acc, P.get("season") || "all", P.get("mode") || "").then(function (rows) {
+				// (all seasons, all modes: the death model for the Vanilla Stats KDA goes first, kind "dm": pvdata.js deathModel)
+				if (!P.get("mode") && (P.get("season") || "all") === "all") {
+					return DLRPV.history(acc, false).then(function (h) { return DLRPV.deathModel(DLRPV.withNatives(acc, h.d)); }, function () { return null; }).then(function (dm) {
+						if (dm) job.send({ k: "dm", d: dm }, 0);
+						job.sendList("heroes", rows.map(function (x) { return x.slice(0, 10); }), 1);
+					});
+				}
 				if (P.get("mode") !== "ranked") return job.sendList("heroes", rows.map(function (x) { return x.slice(0, 10); }), 1);
 				// (Ranked: each hero's rank points won / lost go first, kind "rp": { hero: [points, games] })
 				return DLRPV.history(acc, false).then(function (h) { return DLRPV.rankPoints(h.d, P.get("season") || "all"); }, function () { return null; }).then(function (rp) {
