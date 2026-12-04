@@ -1,0 +1,190 @@
+<!doctype html><meta charset="utf-8"><title>Deadlock rank mod: rank history</title>
+<style>
+html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background: #000; color: #fff; font-family: Radiance, "Segoe UI", sans-serif; }
+svg { display: block; }
+</style>
+<body>
+<script src="shared.js?v=09341caa9c"></script>
+<script src="pvdata.js?v=5d30400da0"></script>
+<script>
+// Rank history chart of the profile page: rank-history.html#acc=<account>&p=<title prefix>&q=<request id>
+//   &n=<the 12 tier names, in the game's language>&pl=<"points" in the game's language>
+//   &s=<season number to show; without it the newest season the player has ranked matches in>
+//   &fin=<"end of season" in the game's language>
+//   &wide=1: the line up to the right edge, no "rank now" block on the right (the profile's showcase has its own)
+//   &col / &cw / &cl=<hex colours of the line, of wins, of losses>
+//   &df=us|dmy: how dates are written (the mod's Dates and times setting; us when left out)
+// One ranked season's history, one point per match; the line follows the rank points, not only the badges. The
+// title tells the game which seasons have matches (ss) and which one shows (s), for its season buttons.
+var token = 0, WIDE = false;
+
+// ranked points and the rank now: what the bridge page keeps, else a small load of our own
+function load(acc) {
+	var h = DLRPage.read("dlr_rh_" + acc), player = DLRPage.read("dlr_player_" + acc);
+	// the match history the bridge page keeps on disk first: the same points the game's own card over the chart has
+	var kept = typeof DLRPV !== "undefined" && DLRPV.readKept ? DLRPV.readKept(acc).catch(function () { return null; }) : Promise.resolve(null);
+	return kept.then(function (k) {
+		if (k && k.d && k.d.length) {
+			var M = DLRPV.M, seen = {}, out = [];
+			k.d.forEach(function (m) {
+				if (m[M.mode] !== 4 || !(m[M.badge] > 0) || !m[M.t] || seen[m[M.id]]) return;
+				seen[m[M.id]] = 1;
+				out.push([m[M.t], m[M.badge], m[M.delta] || 0]);
+			});
+			if (out.length) return { points: out.sort(function (a, b) { return a[0] - b[0]; }), last: player && player.g };
+		}
+		return loadOld(acc, h, player);
+	});
+}
+
+function loadOld(acc, h, player) {
+	if (h) return Promise.resolve({ points: h.p, last: player && player.g });
+	var last = DLRPage.get("/v1/players/" + acc + "/rank").then(function (r) {
+		return r && typeof r.badge === "number" ? [r.badge, r.last_match ? r.last_match.player_rank_final_flat_progress : null] : null;
+	}, function () { return null; });
+	// /mmr-history is small but has no gains per match: the line then sits mid-subrank
+	var points = DLRPage.get("/v1/players/" + acc + "/mmr-history").then(function (rows) {
+		var seen = {}, out = [];
+		rows.forEach(function (r) {
+			if (!(r.rank > 0) || !r.start_time || seen[r.match_id]) return;
+			seen[r.match_id] = 1;
+			out.push([r.start_time, r.rank, 0]);
+		});
+		if (!out.length) return Promise.reject("empty");
+		return { points: out.sort(function (a, b) { return a[0] - b[0]; }), exact: false };
+	}).catch(function () {
+		return DLRPage.get("/v1/players/" + acc + "/match-history").then(function (all) {
+			var seen = {}, out = [];
+			all.forEach(function (m) {
+				if (m.match_mode != 4 || !(m.ranked_display_badge > 0) || !m.start_time || seen[m.match_id]) return;
+				seen[m.match_id] = 1;
+				out.push([m.start_time, m.ranked_display_badge, typeof m.ranked_delta === "number" ? m.ranked_delta : 0]);
+			});
+			return { points: out.sort(function (a, b) { return a[0] - b[0]; }), exact: true };
+		});
+	});
+	return Promise.all([points, last]).then(function (r) {
+		return { points: r[0].points, last: r[0].exact ? r[1] : null, now: r[1] };
+	});
+}
+
+// the axis dates: short, in the style the game asks for (&df=, shared.js)
+function date(t) {
+	return DLRPage.date(t, "short");
+}
+
+// points beyond this many are thinned out for the line (every one still counts for the range); the last one stays
+var MAX_LINE_POINTS = 400;
+var ACCENT = "#3fbf7f", MUTED = "#c4c9d0", WIN = "#61E761", LOSS = "#E05555";
+function hex(v, d) { return /^[0-9a-fA-F]{6}$/.test(v || "") ? "#" + v : d; }
+
+function draw(series, now, names, pointsWord, finWord) {
+	var PW = Math.max(320, window.innerWidth || 1000), PH = Math.max(90, window.innerHeight || 170);
+	// wide (the showcase's): drawn in the 1658 x 290 the mod's columns under the page count in, the picture scaled to
+	// the panel's pixels (the game's html panel can have more or fewer of them), text and all
+	var W = WIDE ? 1658 : PW, H = WIDE ? 290 : PH;
+	var left = WIDE ? 170 : Math.round(W * 0.13), right = WIDE ? 8 : Math.round(W * 0.17), top = 10, bottom = 22;
+	var plotW = W - left - right, plotH = H - top - bottom, plotBottom = top + plotH;
+	var vals = series.map(function (p) { return p[1]; });
+	var lowTier = Math.max(1, Math.floor(Math.min.apply(null, vals) / 6) + 1);
+	var highTier = Math.min(DLRPage.MAX_TIER, Math.floor(Math.max.apply(null, vals) / 6) + 1);
+	var lo = (lowTier - 1) * 6, hi = highTier * 6;
+	function y(v) { return top + plotH - (v - lo) / (hi - lo) * plotH; }
+	var line = series;
+	if (series.length > MAX_LINE_POINTS) {
+		var step = series.length / MAX_LINE_POINTS;
+		line = [];
+		for (var k = 0; k < MAX_LINE_POINTS - 1; k++) line.push(series[Math.floor(k * step)]);
+		line.push(series[series.length - 1]);
+	}
+	var pad = 10, n = line.length;
+	var xs = line.map(function (_, i) { return n === 1 ? left + plotW / 2 : left + pad + i / (n - 1) * (plotW - 2 * pad); });
+	var ys = line.map(function (p) { return y(p[1]); });
+	var r2 = DLRPage.r2, bandH = plotH / (highTier - lowTier + 1);
+	// a point of the whole season (not only of the thinned line) along the plot
+	var N = series.length;
+	function X(i) { return N === 1 ? left + plotW / 2 : left + pad + i / (N - 1) * (plotW - 2 * pad); }
+	var s = ['<svg xmlns="http://www.w3.org/2000/svg" width="' + PW + '" height="' + PH + '" viewBox="0 0 ' + W + " " + H + '" preserveAspectRatio="none" font-family="Radiance, Segoe UI, sans-serif">',
+		'<defs><linearGradient id="a" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="' + ACCENT + '" stop-opacity="0.25"/><stop offset="1" stop-color="' + ACCENT + '" stop-opacity="0"/></linearGradient></defs>'];
+	for (var t = lowTier; t <= highTier; t++) {
+		var bandTop = y(t * 6), mid = bandTop + bandH / 2;
+		if ((t - lowTier) % 2 === 0) s.push('<rect x="' + left + '" y="' + r2(bandTop) + '" width="' + plotW + '" height="' + r2(bandH) + '" fill="#fff" fill-opacity="0.04"/>');
+		if (t > lowTier) s.push('<line x1="' + left + '" x2="' + (left + plotW) + '" y1="' + r2(bandTop + bandH) + '" y2="' + r2(bandTop + bandH) + '" stroke="#fff" stroke-opacity="0.14"/>');
+		var icon = Math.min(26, bandH - 2);
+		if (icon >= 10) s.push('<image href="ranks/tier' + ("0" + t).slice(-2) + '.webp" x="6" y="' + r2(mid - icon / 2) + '" width="' + r2(icon) + '" height="' + r2(icon) + '"/>');
+		if (bandH >= 13) s.push('<text x="38" y="' + r2(mid + 4.5) + '" fill="' + DLRPage.lift(DLRPage.COLORS[t]) + '" font-size="12" font-weight="800" letter-spacing="1">' + DLRPage.esc((names[t] || "").toUpperCase()) + "</text>");
+
+		// subranks I (bottom) to VI (top): dotted lines between them, the numeral on the left of each. Built from the
+		// same tier range as the bands, so a season that crosses tiers gets every tier's lines; too thin for text: lines only
+		var subH = bandH / 6, subText = subH >= 11 && (left >= 150 || subH >= 24);
+		for (var k = 1; k <= 6; k++) {
+			var v = (t - 1) * 6 + k;
+			if (k < 6) s.push('<line x1="' + left + '" x2="' + (left + plotW) + '" y1="' + r2(y(v)) + '" y2="' + r2(y(v)) + '" stroke="#fff" stroke-opacity="0.09" stroke-dasharray="3 5"/>');
+			if (subText) s.push('<text x="' + (left - 8) + '" y="' + r2(y(v - 0.5) + 3.5) + '" fill="' + MUTED + '" fill-opacity="0.6" font-size="10" font-weight="700" text-anchor="end">' + DLRPage.ROMAN[k] + "</text>");
+		}
+	}
+	s.push('<line x1="' + left + '" x2="' + (left + plotW) + '" y1="' + plotBottom + '" y2="' + plotBottom + '" stroke="#fff" stroke-opacity="0.22"/>');
+	var path = DLRPage.monotonePath(xs, ys);
+	if (n > 1) s.push('<path d="' + path + " L" + r2(xs[n - 1]) + "," + plotBottom + " L" + r2(xs[0]) + "," + plotBottom + ' Z" fill="url(#a)"/>');
+	s.push('<path d="' + path + '" fill="none" stroke="' + ACCENT + '" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>');
+	if (n <= 40) for (var i = 0; i < n - 1; i++) s.push('<circle cx="' + r2(xs[i]) + '" cy="' + r2(ys[i]) + '" r="2.5" fill="#000" stroke="' + ACCENT + '" stroke-width="1.5"/>');
+	s.push('<circle cx="' + r2(xs[n - 1]) + '" cy="' + r2(ys[n - 1]) + '" r="9" fill="' + ACCENT + '" fill-opacity="0.2"/><circle cx="' + r2(xs[n - 1]) + '" cy="' + r2(ys[n - 1]) + '" r="5" fill="' + ACCENT + '"/>');
+	var labels = [0, n - 1];
+	if (n >= 4) labels.push(Math.round((n - 1) / 3), Math.round((n - 1) * 2 / 3));
+	labels.filter(function (v, i, a) { return a.indexOf(v) === i; }).forEach(function (i) {
+		var anchor = n === 1 ? "middle" : i === 0 ? "start" : i === n - 1 ? "end" : "middle";
+		s.push('<text x="' + r2(xs[i]) + '" y="' + (H - 6) + '" fill="' + MUTED + '" font-size="12" font-weight="700" text-anchor="' + anchor + '">' + date(line[i][0]) + "</text>");
+	});
+	// the rank now: badge icon, name and subrank, points of the subrank (an older season: its final badge)
+	var badge = now && now[0] > 0 ? now[0] : series[series.length - 1][2], ts = DLRPage.split(badge);
+	if (ts && !WIDE) {
+		var cx = left + plotW + 14, cy = top + plotH / 2;
+		s.push('<image href="ranks/tier' + ("0" + ts[0]).slice(-2) + '.webp" x="' + cx + '" y="' + r2(cy - 34) + '" width="34" height="34"/>');
+		s.push('<text x="' + (cx + 40) + '" y="' + r2(cy - 11) + '" fill="' + DLRPage.lift(DLRPage.COLORS[ts[0]]) + '" font-size="16" font-weight="800">' +
+			DLRPage.esc((names[ts[0]] || "") + " " + DLRPage.ROMAN[ts[1]]) + "</text>");
+		var pr = now ? DLRPage.progress(now[0], now[1], series[series.length - 1][0]) : null;
+		if (!now && finWord) s.push('<text x="' + cx + '" y="' + r2(cy + 18) + '" fill="' + MUTED + '" font-size="13" font-weight="700">' + DLRPage.esc(finWord) + "</text>");
+		if (pr) s.push('<text x="' + cx + '" y="' + r2(cy + 18) + '" fill="' + MUTED + '" font-size="13" font-weight="700">' + DLRPage.esc(pointsWord) + " " + pr.pts + " / " + pr.need + "</text>");
+	}
+	s.push("</svg>");
+	document.body.innerHTML = s.join("");
+}
+
+function start() {
+	var P = DLRPage.params(), acc = P.get("acc") || "", mine = ++token, want = Number(P.get("s")) || 0;
+	var names = String(P.get("n") || "Obscurus,Initiate,Seeker,Acolyte,Sentinel,Mystic,Ritualist,Emissary,Oracle,Phantom,Ascendant,Eternus").split(",");
+	var pointsWord = P.get("pl") || "Points", finWord = P.get("fin") || "";
+	WIDE = P.get("wide") === "1";
+	ACCENT = hex(P.get("col"), "#3fbf7f");
+	WIN = hex(P.get("cw"), "#61E761");
+	LOSS = hex(P.get("cl"), "#E05555");
+	document.body.innerHTML = "";
+	if (!/^\d+$/.test(acc)) return DLRPage.tell(P, "error");
+	Promise.all([load(acc), DLRPage.loadSeasons()]).then(function (r) {
+		if (mine !== token) return;
+		var d = r[0], all = DLRPage.curve(d.points || [], d.last, !d.last && !(d.points || []).some(function (p) { return p[2]; }));
+		var have = [];
+		all.forEach(function (p) { if (have.indexOf(p[3]) < 0) have.push(p[3]); });
+		if (!all.length) return DLRPage.tell(P, "empty", { ss: [], s: 0 });
+		var shown = have.indexOf(want) >= 0 ? want : have[have.length - 1];
+		var series = all.filter(function (p) { return p[3] === shown; });
+		// the points the mod's columns have (a newer match kept since: on the chart the next time)
+		var lt = Number(P.get("lt")) || 0, np = Number(P.get("np")) || 0;
+		if (lt && series.some(function (p) { return p[0] <= lt; })) series = series.filter(function (p) { return p[0] <= lt; });
+		if (np && series.length > np) series = series.slice(series.length - np);
+		// the badge and points now belong to the current season's line only; an older season shows how it ended
+		var current = DLRPage.seasonAt(Date.now() / 1000).n;
+		var now = shown === current && shown === all[all.length - 1][3] ? d.now || d.last : null;
+		if (now && now[0] !== series[series.length - 1][2]) now = [series[series.length - 1][2], null];
+		var redraw = function () { if (mine === token) draw(series, now, names, pointsWord, finWord); };
+		redraw();
+		window.onresize = redraw;
+		DLRPage.tell(P, "ready", { ss: have, s: shown, n: series.length });
+	}, function () {
+		if (mine === token) DLRPage.tell(P, "error");
+	});
+}
+
+window.addEventListener("hashchange", start);
+start();
+</script>
