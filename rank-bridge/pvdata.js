@@ -767,11 +767,14 @@ var DLRPV = (function () {
 	// deaths and games and seconds split by win / loss, then the game's own matches deadlock-api lacks (M.nat) with
 	// their deaths estimated from that hero's deaths a minute in wins (or in losses), shrunk towards the player's
 	// all-hero rate by DM_PRIOR games. { h: { hero: [win deaths, win games, loss deaths, loss games, win secs,
-	// loss secs, nat games, nat wins, nat est. deaths ×10] }, a: [the same, all heroes] } (normal games: counted)
+	// loss secs, nat games, nat wins, nat est. deaths ×10, kills + assists of the deadlock-api games] }, a: [the same,
+	// all heroes] } (normal games: counted = unranked / ranked / placement, the modes the game's own Matches count
+	// counts: no Street Brawl, no bots). The history has more of them than hero-stats (442 vs 362 on one account), so
+	// the game side takes its deaths from here when it knows more games (dlr_pv.js heroRows).
 	var DM_PRIOR = 10;
 	function deathModel(list) {
-		var by = {}, all = [0, 0, 0, 0, 0, 0, 0, 0, 0], nat = [];
-		function row(h) { return by[h] || (by[h] = [0, 0, 0, 0, 0, 0, 0, 0, 0]); }
+		var by = {}, all = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], nat = [];
+		function row(h) { return by[h] || (by[h] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]); }
 		(list || []).forEach(function (m) {
 			if (!counted(m)) return;
 			if (m[M.nat]) return nat.push(m);
@@ -779,6 +782,8 @@ var DLRPV = (function () {
 			var o = m[M.win] ? 0 : 2, r = row(m[M.hero]);
 			r[o] += m[M.d]; r[o + 1]++; r[4 + o / 2] += m[M.dur] || 0;
 			all[o] += m[M.d]; all[o + 1]++; all[4 + o / 2] += m[M.dur] || 0;
+			var ka = (m[M.k] || 0) + (m[M.a] || 0);
+			r[9] += ka; all[9] += ka;
 		});
 		// deaths a second in wins (o 0) or losses (o 2): the hero's, shrunk towards the all-hero rate
 		function rate(r, o) {
@@ -791,7 +796,7 @@ var DLRPV = (function () {
 			r[6]++; r[7] += m[M.win] ? 1 : 0; r[8] += e;
 			all[6]++; all[7] += m[M.win] ? 1 : 0; all[8] += e;
 		});
-		function fin(r) { return r.slice(0, 8).concat([Math.round(r[8] * 10)]); }
+		function fin(r) { return r.slice(0, 8).concat([Math.round(r[8] * 10), r[9]]); }
 		var h = {};
 		Object.keys(by).forEach(function (k) { h[k] = fin(by[k]); });
 		return { h: h, a: fin(all) };
