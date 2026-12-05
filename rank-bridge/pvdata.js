@@ -430,7 +430,9 @@ var DLRPV = (function () {
 	function summary(list, g, f) {
 		var mh = list.filter(counted), s = { n: 0, w: 0, k: 0, d: 0, a: 0 };
 		mh.forEach(function (m) { s.n++; s.w += m[M.win]; s.k += m[M.k]; s.d += m[M.d]; s.a += m[M.a]; });
-		var last = mh.slice(0, 10), lw = 0, pts = 0;
+		// (last 10: the 10 newest matches of every mode, bots, Street Brawl and the game's own matches included: the
+		// list as it shows with All modes. Up to build 108 normal games only, which reached further back than the list)
+		var last = list.slice().sort(function (a, b) { return b[M.t] - a[M.t]; }).slice(0, 10), lw = 0, pts = 0;
 		last.forEach(function (m) { lw += m[M.win]; if (m[M.mode] === 4 && m[M.delta]) pts += m[M.delta]; });
 		s.l10 = [lw, last.length, pts];
 		s.sm = smurf(list, g) ? 1 : 0;
