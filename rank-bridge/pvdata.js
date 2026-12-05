@@ -238,6 +238,13 @@ var DLRPV = (function () {
 			if (n[0] && by["t" + n[2] + "h" + n[1]]) delete by["t" + n[2] + "h" + n[1]];
 			if (!n[0] && withId[n[2] + "h" + n[1]]) return;
 			if (n[0]) withId[n[2] + "h" + n[1]] = 1;
+			// (build 105: the profile's boxes give no id and a start rounded to the minute; the All matches page gives
+			// both. The same match (hero, start within 2 min) is then kept once, with its id)
+			if (n[0]) Object.keys(by).forEach(function (q) {
+				var o = by[q];
+				if (!o[0] && o[1] === n[1] && Math.abs(o[2] - n[2]) <= 120) delete by[q];
+			});
+			if (!n[0] && Object.keys(by).some(function (q) { var o = by[q]; return o[0] && o[1] === n[1] && Math.abs(o[2] - n[2]) <= 120; })) return;
 			if (!by[k] || JSON.stringify(by[k]) !== JSON.stringify(n)) added++;
 			by[k] = n;
 		});
