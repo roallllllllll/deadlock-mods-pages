@@ -587,22 +587,36 @@ var jobs = {
 				function rest() {
 					emit(noNat ? h0.d : DLRPV.withNatives(acc, h0.d), two ? 2 : 0, 1);
 				}
-				if (!two || h0.natOnly) return rest();
-				var shown1 = emit(h0.d, 1, 0);
-				// (build 112, bld=1: the shown deadlock-api matches' builds and damage / healing ("b", "bs" as part b sends
-				// them) before the game's matches; at most 20, and at most 8 s: the rest come by part b afterwards)
-				var bids = shown1.map(function (r) { return r[0]; }).filter(function (x) { return x > 0; }).slice(0, 20).map(String);
-				if (P.get("bld") !== "1" || !bids.length) return rest();
-				var done = false;
-				function finish() { if (!done) { done = true; rest(); } }
-				setTimeout(finish, 8000);
-				DLRPV.builds(acc, bids).then(function (out) {
-					if (done) return;
-					var mst = DLRPV.matchStats(acc, bids);
-					job.sendMap("b", out, 0);
-					if (Object.keys(mst).length) job.sendMap("bs", mst, 0);
-					finish();
-				}, finish);
+				// (build 113, bld=1: the shown deadlock-api matches' builds and damage / healing ("b", "bs" as part b sends
+				// them), then "apidone": everything from deadlock-api is in. Waits up to 30 s (build 112: 8 s, after which
+				// the game's matches came before the damage); a failed request sends what is kept)
+				function withBuilds(shown, then) {
+					var bids = shown.map(function (r) { return r[0]; }).filter(function (x) { return x > 0; }).slice(0, 20).map(String);
+					var done = false;
+					function finish() { if (!done) { done = true; job.send({ k: "apidone" }, 0); then(); } }
+					if (P.get("bld") !== "1" || !bids.length) return finish();
+					setTimeout(finish, 30000);
+					DLRPV.builds(acc, bids).then(function (out) {
+						if (done) return;
+						var mst = DLRPV.matchStats(acc, bids);
+						job.sendMap("b", out, 0);
+						if (Object.keys(mst).length) job.sendMap("bs", mst, 0);
+						finish();
+					}, function () {
+						if (done) return;
+						var c = DLRPV.cachedBuilds(acc, bids), mst = DLRPV.matchStats(acc, bids);
+						if (Object.keys(c).length) job.sendMap("b", c, 0);
+						if (Object.keys(mst).length) job.sendMap("bs", mst, 0);
+						finish();
+					});
+				}
+				if (h0.natOnly) return rest();
+				// (two=1: deadlock-api's rows and their builds first (st 1), then the list with the game's matches merged in
+				// (st 2). Without two (more rows, reloads): the merged list, then the builds of its deadlock-api rows)
+				if (two) return withBuilds(emit(h0.d, 1, 0), rest);
+				if (P.get("bld") !== "1") return rest();
+				var shownM = emit(noNat ? h0.d : DLRPV.withNatives(acc, h0.d), 0, 0);
+				withBuilds(shownM, function () { job.send({ k: "done" }, 1); });
 			}, fail);
 		} else if (part === "b") {
 			var ids = String(P.get("ids") || "").split(",").filter(function (x) { return /^\d+$/.test(x); }).slice(0, 20);
