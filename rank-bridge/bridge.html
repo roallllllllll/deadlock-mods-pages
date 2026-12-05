@@ -561,22 +561,29 @@ var jobs = {
 			var nat = null;
 			try { nat = JSON.parse(P.get("nat") || "null"); } catch (x) { nat = null; }
 			if (nat) DLRPV.keepNatives(acc, nat);
-			// (nonat=1: deadlock-api's matches alone, the game's come in the mod's next ask; build 110)
-			var noNat = P.get("nonat") === "1";
+			// (nonat=1: deadlock-api's matches alone, the game's come in the mod's next ask; build 110. two=1 (build 111):
+			// both in this one job, deadlock-api's first (sum st 1 + rows), then with the game's matches merged in (st 2):
+			// no second page load for the game's matches)
+			var noNat = P.get("nonat") === "1", two = P.get("two") === "1";
 			DLRPV.history(acc, P.get("wait") === "1").catch(function (e) {
-				if (!noNat && DLRPV.natives(acc).length) return { d: [], stale: false, failed: true };
+				if (!noNat && DLRPV.natives(acc).length) return { d: [], stale: false, failed: true, natOnly: true };
 				throw e;
-			}).then(function (h) {
-				h = { d: noNat ? h.d : DLRPV.withNatives(acc, h.d), stale: h.stale };
-				var sel = DLRPV.sortMatches(acc, DLRPV.matches(h.d, f), f), st = DLRPV.streaks(h.d), saved = stored(acc);
-				if (/^(hdmg|odmg|heal)$/.test(f.sort)) DLRPV.fillStats(acc, sel);
-				// (the calendar's days: the matches of the same filters on any day)
-				var dc = DLRPV.dayCounts(f.day ? DLRPV.matches(h.d, { hero: f.hero, mode: f.mode, res: f.res, season: f.season }) : sel);
-				// (the calendar's days go after it in messages of their own: with them in it, a long history made it
-				// longer than a page title carries, and the game never saw it)
-				job.send({ k: "sum", d: DLRPV.summary(h.d, saved && saved.g, f), stale: h.stale ? 1 : 0, total: sel.length, dcs: 1 }, 0);
-				job.sendList("dc", dc, 0, { n: dc.length });
-				job.sendList("rows", sel.slice(from, from + n).map(function (m) { return DLRPV.row(m, st); }), 1, { from: from, total: sel.length });
+			}).then(function (h0) {
+				function emit(d, stage, fin) {
+					var sel = DLRPV.sortMatches(acc, DLRPV.matches(d, f), f), st = DLRPV.streaks(d), saved = stored(acc);
+					if (/^(hdmg|odmg|heal)$/.test(f.sort)) DLRPV.fillStats(acc, sel);
+					// (the calendar's days: the matches of the same filters on any day)
+					var dc = DLRPV.dayCounts(f.day ? DLRPV.matches(d, { hero: f.hero, mode: f.mode, res: f.res, season: f.season }) : sel);
+					// (the calendar's days go after it in messages of their own: with them in it, a long history made it
+					// longer than a page title carries, and the game never saw it)
+					var sm = { k: "sum", d: DLRPV.summary(d, saved && saved.g, f), stale: h0.stale ? 1 : 0, total: sel.length, dcs: 1 };
+					if (stage) sm.st = stage;
+					job.send(sm, 0);
+					job.sendList("dc", dc, 0, { n: dc.length });
+					job.sendList("rows", sel.slice(from, from + n).map(function (m) { return DLRPV.row(m, st); }), fin, { from: from, total: sel.length });
+				}
+				if (two && !h0.natOnly) emit(h0.d, 1, 0);
+				emit(noNat ? h0.d : DLRPV.withNatives(acc, h0.d), two ? 2 : 0, 1);
 			}, fail);
 		} else if (part === "b") {
 			var ids = String(P.get("ids") || "").split(",").filter(function (x) { return /^\d+$/.test(x); }).slice(0, 20);
