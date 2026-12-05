@@ -1031,7 +1031,9 @@ var DLRPV = (function () {
 	// { r: [[account, name, games, wins, last played together, friend, badge (tier * 10 + subrank, 0 none, -1 unknown),
 	// badge from an earlier season, my kills, deaths, assists in those games, those games found in my history, my most
 	// played hero in them, the last 5 of them newest first ("W" / "L"), my win % in them minus my usual win % (points,
-	// null when unknown; side "with": my party games, as Duo Score; side "vs": all my games), Duo Score (side "with", DUO_MIN games or more; else null)]], s: [party games, party wins, solo games, solo wins, party k, d, a, solo k, d, a] (side "with") , b: [name, games, wins]
+	// null when unknown; side "with": my party games, as Duo Score; side "vs": all my games), Duo Score (side "with",
+	// DUO_MIN games or more; else null), how many of those games have kills / deaths / assists (not the game's own rows)]], s: [party games, party wins, solo games, solo wins, party k, d, a, solo k, d, a, party / solo games with
+	// k, d, a] (side "with") , b: [name, games, wins]
 	// best duo }
 	function mates(acc, side, season) {
 		var key = "dlr_pv_mt7_" + acc + "_" + side + "_" + season;
@@ -1091,34 +1093,35 @@ var DLRPV = (function () {
 					var t = 0;
 					x[3].forEach(function (id) { if (startOf[id] > t) t = startOf[id]; });
 					var mine = x[3].map(function (id) { return byId[id]; }).filter(Boolean).sort(function (a, b) { return b[M.t] - a[M.t]; });
-					var k = 0, d = 0, a = 0, heroes = {}, top = 0;
+					var k = 0, d = 0, a = 0, kn = 0, heroes = {}, top = 0;
 					mine.forEach(function (m) {
-						k += m[M.k] || 0; d += m[M.d] || 0; a += m[M.a] || 0;
+						if (!m[M.nat]) { k += m[M.k] || 0; d += m[M.d] || 0; a += m[M.a] || 0; kn++; }
 						heroes[m[M.hero]] = (heroes[m[M.hero]] || 0) + 1;
 						if (!top || heroes[m[M.hero]] > heroes[top]) top = m[M.hero];
 					});
 					var last5 = mine.slice(0, 5).map(function (m) { return m[M.win] ? "W" : "L"; }).join("");
 					var diff = all[0] && x[1] ? Math.round(100 * (x[2] / x[1] - all[1] / all[0])) : null, b = rk[x[0]];
 					return [x[0], ((by[x[0]] || {}).n || String(x[0])).slice(0, 32), x[1], x[2], t, friends[x[0]] ? 1 : 0,
-						b ? b[0] : -1, b ? b[1] : 0, k, d, a, mine.length, top, last5, diff];
+						b ? b[0] : -1, b ? b[1] : 0, k, d, a, mine.length, top, last5, diff, null, kn];
 				});
 				var out = { r: rows, e: est, miss: list.some(function (x) { return !(by[x[0]] && by[x[0]].n); }) ? 1 : 0 };
 				if (side === "with") {
 					var r0 = seasonRange(season), party = {};
 					list.forEach(function (x) { x[3].forEach(function (id) { party[id] = 1; }); });
-					var s = [0, 0, 0, 0], pk = [0, 0, 0], sk = [0, 0, 0];
+					var s = [0, 0, 0, 0], pk = [0, 0, 0, 0], sk = [0, 0, 0, 0];
 					mh.forEach(function (m) {
 						if (!counted(m) || (r0 && (m[M.t] < r0[0] || (r0[1] && m[M.t] >= r0[1])))) return;
 						if (party[m[M.id]]) {
 							s[0]++; s[1] += m[M.win];
-							if (!m[M.nat]) { pk[0] += m[M.k] || 0; pk[1] += m[M.d] || 0; pk[2] += m[M.a] || 0; }
+							if (!m[M.nat]) { pk[0] += m[M.k] || 0; pk[1] += m[M.d] || 0; pk[2] += m[M.a] || 0; pk[3]++; }
 						} else {
 							s[2]++; s[3] += m[M.win];
-							if (!m[M.nat]) { sk[0] += m[M.k] || 0; sk[1] += m[M.d] || 0; sk[2] += m[M.a] || 0; }
+							if (!m[M.nat]) { sk[0] += m[M.k] || 0; sk[1] += m[M.d] || 0; sk[2] += m[M.a] || 0; sk[3]++; }
 						}
 					});
-					// (then my kills, deaths, assists in the party games and in the solo games: s[4..6], s[7..9])
-					s.push(pk[0], pk[1], pk[2], sk[0], sk[1], sk[2]);
+					// (then my kills, deaths, assists in the party games and in the solo games: s[4..6], s[7..9]; then how many
+					// of each have them: s[10], s[11])
+					s.push(pk[0], pk[1], pk[2], sk[0], sk[1], sk[2], pk[3], sk[3]);
 					out.s = s;
 					// Duo Score: win lift (the win % together with DUO_PRIOR games at my usual party win % added, so a few lucky
 					// games don't win it, minus my usual party win %) + KDA lift (1 point per 10% my KDA with them beats my usual
