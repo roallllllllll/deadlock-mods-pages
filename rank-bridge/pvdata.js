@@ -302,7 +302,9 @@ var DLRPV = (function () {
 			if (near(n[1], n[2])) return;
 			if (n[0]) ids[n[0]] = 1;
 			(starts[n[1]] || (starts[n[1]] = [])).push(n[2]);
-			add.push([n[0] || -n[2], n[1], n[2], n[3], lp ? 1 : n[4], n[5], n[6], null, null, null, n[7] || 0, 0, 0, null, 0, 0, 0, 0, 1, lp]);
+			// (souls: builds <= 103 kept the boxes' thousands as they were (36 for 36k); build 106)
+			var nw = n[7] > 0 && n[7] < 1000 ? n[7] * 1000 : n[7] || 0;
+			add.push([n[0] || -n[2], n[1], n[2], n[3], lp ? 1 : n[4], n[5], n[6], null, null, null, nw, 0, 0, null, 0, 0, 0, 0, 1, lp]);
 		});
 		if (!add.length) return list;
 		return list.concat(add).sort(function (a, b) { return b[M.t] - a[M.t]; });
