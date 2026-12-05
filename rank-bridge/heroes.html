@@ -31,7 +31,7 @@ function heroNames(lang) {
 
 // { heroes: [[id, games, wins, k, d, a], ...], mates: [[account, games, wins, name, avatar], ...] }, kept half an hour
 function load(acc) {
-	var key = "dlr_hp_" + acc, kept = DLRPage.read(key, PLAYER_MS);
+	var FALLBACK_MIN = 5, key = "dlr_hp2_" + acc, kept = DLRPage.read(key, PLAYER_MS);
 	if (kept) return Promise.resolve(kept.d);
 	var heroes = DLRPage.get("/v1/players/hero-stats?account_ids=" + acc + "&game_mode=normal").then(function (list) {
 		return (list || []).filter(function (h) { return h.matches_played > 0; })
@@ -39,8 +39,13 @@ function load(acc) {
 			.slice(0, ROWS)
 			.map(function (h) { return [h.hero_id, h.matches_played, h.wins || 0, h.kills || 0, h.deaths || 0, h.assists || 0]; });
 	});
+	// (deadlock-api's party flag is missing for some accounts' matches: same_party=true answers [] for them. Then the
+	// plain same-team list is used, keeping only people met FALLBACK_MIN+ times, as pvdata.js loadMates does)
 	var mates = DLRPage.get("/v1/players/" + acc + "/mate-stats?same_party=true&min_matches_played=2").then(function (list) {
-		var top = (list || []).sort(function (a, b) { return b.matches_played - a.matches_played; }).slice(0, ROWS);
+		if ((list || []).length) return list;
+		return DLRPage.get("/v1/players/" + acc + "/mate-stats?min_matches_played=" + FALLBACK_MIN);
+	}).then(function (list) {
+		var top = (list || []).filter(function (m) { return m.mate_id && m.matches_played > 0; }).sort(function (a, b) { return b.matches_played - a.matches_played; }).slice(0, ROWS);
 		if (!top.length) return [];
 		return DLRPage.get("/v1/players/steam?account_ids=" + top.map(function (m) { return m.mate_id; }).join(",")).then(function (profiles) {
 			var by = {};
