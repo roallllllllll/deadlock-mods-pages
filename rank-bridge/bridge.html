@@ -561,11 +561,13 @@ var jobs = {
 			var nat = null;
 			try { nat = JSON.parse(P.get("nat") || "null"); } catch (x) { nat = null; }
 			if (nat) DLRPV.keepNatives(acc, nat);
+			// (nonat=1: deadlock-api's matches alone, the game's come in the mod's next ask; build 110)
+			var noNat = P.get("nonat") === "1";
 			DLRPV.history(acc, P.get("wait") === "1").catch(function (e) {
-				if (DLRPV.natives(acc).length) return { d: [], stale: false, failed: true };
+				if (!noNat && DLRPV.natives(acc).length) return { d: [], stale: false, failed: true };
 				throw e;
 			}).then(function (h) {
-				h = { d: DLRPV.withNatives(acc, h.d), stale: h.stale };
+				h = { d: noNat ? h.d : DLRPV.withNatives(acc, h.d), stale: h.stale };
 				var sel = DLRPV.sortMatches(acc, DLRPV.matches(h.d, f), f), st = DLRPV.streaks(h.d), saved = stored(acc);
 				if (/^(hdmg|odmg|heal)$/.test(f.sort)) DLRPV.fillStats(acc, sel);
 				// (the calendar's days: the matches of the same filters on any day)
