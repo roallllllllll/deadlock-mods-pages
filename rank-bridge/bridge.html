@@ -580,10 +580,29 @@ var jobs = {
 					if (stage) sm.st = stage;
 					job.send(sm, 0);
 					job.sendList("dc", dc, 0, { n: dc.length });
-					job.sendList("rows", sel.slice(from, from + n).map(function (m) { return DLRPV.row(m, st); }), fin, { from: from, total: sel.length });
+					var shown = sel.slice(from, from + n).map(function (m) { return DLRPV.row(m, st); });
+					job.sendList("rows", shown, fin, { from: from, total: sel.length });
+					return shown;
 				}
-				if (two && !h0.natOnly) emit(h0.d, 1, 0);
-				emit(noNat ? h0.d : DLRPV.withNatives(acc, h0.d), two ? 2 : 0, 1);
+				function rest() {
+					emit(noNat ? h0.d : DLRPV.withNatives(acc, h0.d), two ? 2 : 0, 1);
+				}
+				if (!two || h0.natOnly) return rest();
+				var shown1 = emit(h0.d, 1, 0);
+				// (build 112, bld=1: the shown deadlock-api matches' builds and damage / healing ("b", "bs" as part b sends
+				// them) before the game's matches; at most 20, and at most 8 s: the rest come by part b afterwards)
+				var bids = shown1.map(function (r) { return r[0]; }).filter(function (x) { return x > 0; }).slice(0, 20).map(String);
+				if (P.get("bld") !== "1" || !bids.length) return rest();
+				var done = false;
+				function finish() { if (!done) { done = true; rest(); } }
+				setTimeout(finish, 8000);
+				DLRPV.builds(acc, bids).then(function (out) {
+					if (done) return;
+					var mst = DLRPV.matchStats(acc, bids);
+					job.sendMap("b", out, 0);
+					if (Object.keys(mst).length) job.sendMap("bs", mst, 0);
+					finish();
+				}, finish);
 			}, fail);
 		} else if (part === "b") {
 			var ids = String(P.get("ids") || "").split(",").filter(function (x) { return /^\d+$/.test(x); }).slice(0, 20);
