@@ -391,3 +391,20 @@ var DLRPage = (function () {
 		monotonePath: monotonePath, lift: lift, r2: r2, message: message, date: date, time: time
 	};
 })();
+
+// build 115: the profile's "Text outline" setting (the game adds &ol=1): a thin black outline on the chart pages' text,
+// like the profile page's own (SVG text gets a stroke under its fill, page text a tight shadow)
+(function () {
+	var CSS = "text,tspan{paint-order:stroke fill;stroke:#000;stroke-width:2.5px;stroke-linejoin:round}" +
+		"body,div,span,p,td,th,b,i,a,label{text-shadow:0 0 1px #000,0 0 1px #000,0 0 1px #000,0 0 2px #000}";
+	function apply() {
+		var on = DLRPage.params().get("ol") === "1", st = document.getElementById("dlrOutline");
+		if (on && !st) {
+			st = document.createElement("style");
+			st.id = "dlrOutline";
+			st.textContent = CSS;
+			(document.head || document.documentElement).appendChild(st);
+		} else if (!on && st) st.parentNode.removeChild(st);
+	}
+	try { apply(); window.addEventListener("hashchange", apply); } catch (e) { }
+})();

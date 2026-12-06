@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=09341caa9c"></script><script src="playstyle.js?v=35b1800f2a"></script><script src="pvdata.js?v=a477c142ab"></script><script>
+<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=7c118cc7be"></script><script src="playstyle.js?v=35b1800f2a"></script><script src="pvdata.js?v=a477c142ab"></script><script>
 // Bridge page of the Deadlock rank mod, opened by the game in a hidden HTML panel (the game's HTML panels only open
 // http(s) pages, so it is hosted on GitHub Pages):
 //   bridge.html#job=<profile|ranks|allbadges|party>&p=<title prefix>&q=<request id>&acc=<account>|accs=<accounts>|f=..&e=..
@@ -22,6 +22,31 @@ function next() {
 }
 
 // one job: its messages carry its own prefix and request id; once the next job starts, it stays silent
+// build 115: saved scoreboards, kept a year in this browser's storage (localStorage of the game's own browser, on
+// this computer); the newest SB_MAX matches
+var SB_KEY = "dlr_pv_sb", SB_MAX = 300;
+function sbKept() {
+	var e = DLRPage.read(SB_KEY, 365 * 864e5);
+	return (e && e.m) || {};
+}
+
+// (build 115) a kept scoreboard is dropped for this account once deadlock-api has the match with its items and its
+// damage / healing (bot matches often have neither there, so those stay); the match goes when no player is left
+function sbPrune(acc, hist) {
+	var kept = sbKept(), ids = {}, n = 0, M = DLRPV.M;
+	(hist || []).forEach(function (m) { if (m[M.id] > 0 && !m[M.nat]) ids[m[M.id]] = 1; });
+	var mine = Object.keys(kept).filter(function (id) { return ids[id] && kept[id].p && kept[id].p[acc]; });
+	if (!mine.length) return 0;
+	var cb = DLRPV.cachedBuilds(acc, mine), st = DLRPV.matchStats(acc, mine);
+	mine.forEach(function (id) {
+		if (!(cb[id] && cb[id].length) || !st[id]) return;
+		delete kept[id].p[acc]; n++;
+		if (!Object.keys(kept[id].p).length) delete kept[id];
+	});
+	if (n) DLRPage.write(SB_KEY, { m: kept });
+	return n;
+}
+
 function Job(params) {
 	this.P = params;
 	this.prefix = params.get("p") || "";
@@ -546,7 +571,7 @@ var jobs = {
 	//   part=mh&hero=&mode=&res=&season=&sort=&dir=&from=&n=&wait=   summary of the whole history, then the filtered rows from..from+n (sorted)
 	//   part=b&ids=<match ids>                         final builds of those matches
 //   part=items&lang=&ids=<item ids>                 the shop's cards of those items
-	//   part=heroes&season=&mode= | part=mates&side=&season= | part=style | part=stats&hero= | part=rh&season= | part=ib&hero= | part=vr&tier= | part=rcx&hero=
+	//   part=heroes&season=&mode= | part=mates&side=&season= | part=style | part=stats&hero= | part=rh&season= | part=ib&hero= | part=vr&tier= | part=rcx&hero= | part=sbput&sb=
 	pv: function (job) {
 		var P = job.P, acc = P.get("acc") || "", part = P.get("part");
 		function fail(e) { job.send({ k: "e", e: String(e) }, 1); }
@@ -561,6 +586,16 @@ var jobs = {
 			var nat = null;
 			try { nat = JSON.parse(P.get("nat") || "null"); } catch (x) { nat = null; }
 			if (nat) DLRPV.keepNatives(acc, nat);
+			// (build 115, sb=1: the scoreboards kept for this account ("sbs": match id -> {p: {acc: [...]}, dur, t}), before
+			// any row, so rows fill in from them after a restart)
+			if (P.get("sb") === "1") {
+				var sbs = sbKept(), mine = {};
+				Object.keys(sbs).forEach(function (id) {
+					var e = sbs[id], pa = e && e.p && e.p[acc];
+					if (pa) { var o = {}; o[acc] = pa; mine[id] = { p: o, dur: e.dur, t: e.t }; }
+				});
+				job.sendMap("sbs", mine, 0);
+			}
 			// (nonat=1: deadlock-api's matches alone, the game's come in the mod's next ask; build 110. two=1 (build 111):
 			// both in this one job, deadlock-api's first (sum st 1 + rows), then with the game's matches merged in (st 2):
 			// no second page load for the game's matches)
@@ -593,7 +628,13 @@ var jobs = {
 				function withBuilds(shown, then) {
 					var bids = shown.map(function (r) { return r[0]; }).filter(function (x) { return x > 0; }).slice(0, 20).map(String);
 					var done = false;
-					function finish() { if (!done) { done = true; job.send({ k: "apidone" }, 0); then(); } }
+					function finish() {
+						if (done) return;
+						done = true;
+						try { sbPrune(acc, h0.d); } catch (x) { }
+						job.send({ k: "apidone" }, 0);
+						then();
+					}
 					if (P.get("bld") !== "1" || !bids.length) return finish();
 					setTimeout(finish, 30000);
 					DLRPV.builds(acc, bids).then(function (out) {
@@ -633,6 +674,31 @@ var jobs = {
 				if (Object.keys(st).length) job.sendMap("bs", st, 0);
 				fail(e);
 			});
+		} else if (part === "sbput") {
+			// (build 115) scoreboards the game saw (sb: match id -> {p: {acc: [k, d, a, hero, souls, hero dmg, obj dmg,
+			// healing, item names]}, dur, t}): kept in this browser's storage on this computer (nothing is sent anywhere),
+			// merged per match (players and items of earlier saves kept), the newest SB_MAX matches
+			var add = null;
+			try { add = JSON.parse(P.get("sb") || "null"); } catch (x) { add = null; }
+			var kept = sbKept(), n = 0;
+			Object.keys(add || {}).forEach(function (id) {
+				var e = add[id];
+				if (!/^\d+$/.test(id) || !e || !e.p) return;
+				var old = kept[id] || { p: {} }, pl = {};
+				Object.keys(old.p || {}).forEach(function (a) { pl[a] = old.p[a]; });
+				Object.keys(e.p).forEach(function (a) {
+					var v = e.p[a];
+					if (!Array.isArray(v)) return;
+					if (!v[8] && pl[a] && pl[a][8]) v = v.slice(), v[8] = pl[a][8];
+					pl[a] = v;
+				});
+				kept[id] = { p: pl, dur: Number(e.dur) || old.dur || 0, t: Number(e.t) || old.t || Date.now() };
+				n++;
+			});
+			var ks = Object.keys(kept);
+			if (ks.length > SB_MAX) ks.sort(function (x, y) { return (kept[x].t || 0) - (kept[y].t || 0); }).slice(0, ks.length - SB_MAX).forEach(function (k) { delete kept[k]; });
+			if (n) DLRPage.write(SB_KEY, { m: kept });
+			job.send({ k: "done", n: n }, 1);
 		} else if (part === "items") {
 			// the shop's cards of some items (part=items&lang=&ids=)
 			var iids = String(P.get("ids") || "").split(",").filter(function (x) { return /^\d+$/.test(x); }).slice(0, 60);
