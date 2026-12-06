@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=7c118cc7be"></script><script src="playstyle.js?v=35b1800f2a"></script><script src="pvdata.js?v=a477c142ab"></script><script>
+<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=7c118cc7be"></script><script src="playstyle.js?v=35b1800f2a"></script><script src="pvdata.js?v=a0a9cda56a"></script><script>
 // Bridge page of the Deadlock rank mod, opened by the game in a hidden HTML panel (the game's HTML panels only open
 // http(s) pages, so it is hosted on GitHub Pages):
 //   bridge.html#job=<profile|ranks|allbadges|party>&p=<title prefix>&q=<request id>&acc=<account>|accs=<accounts>|f=..&e=..
@@ -405,7 +405,7 @@ function prune() {
 var PARTY_PREFIX = "dlr_party_";
 var PARTY_KEEP_MS = 6 * 3600 * 1000;
 
-function friendGroups(profiles, sides) {
+function friendGroups(profiles, sides, extra) {
 	var parent = {};
 	function find(a) {
 		while (parent[a] !== a) a = parent[a] = parent[parent[a]];
@@ -422,6 +422,13 @@ function friendGroups(profiles, sides) {
 			if (ra !== rb) parent[ra] = rb;
 		});
 	});
+	// (build 119: pairs that were in a party together before, [a, b], same side)
+	(extra || []).forEach(function (e) {
+		var a = String(e[0]), b = String(e[1]);
+		if (!sides[a] || !sides[b] || sides[a] !== sides[b] || a === b) return;
+		var ra = find(a), rb = find(b);
+		if (ra !== rb) parent[ra] = rb;
+	});
 	var groups = {};
 	Object.keys(sides).forEach(function (a) {
 		var r = find(a);
@@ -430,6 +437,49 @@ function friendGroups(profiles, sides) {
 	return Object.keys(groups).map(function (r) { return groups[r].sort(); })
 		.filter(function (g) { return g.length >= 2; })
 		.sort(function (x, y) { return x[0] < y[0] ? -1 : 1; });
+}
+
+// build 119: who a player was in a party with at least PH_MIN times (deadlock-api's same_party flag, as the Teammates
+// tab), kept PH_KEEP_MS per player. Resolves to a list of accounts ([] when deadlock-api has no party data for them)
+var PH_PREFIX = "dlr_ph_", PH_KEEP_MS = 6 * 3600 * 1000, PH_MIN = 2, PH_AT_ONCE = 3;
+function partyMates(a) {
+	try {
+		var c = JSON.parse(localStorage.getItem(PH_PREFIX + a) || "null");
+		if (c && Date.now() - c.at < PH_KEEP_MS && Array.isArray(c.m)) return Promise.resolve(c.m);
+	} catch (x) { }
+	return get("/v1/players/" + a + "/mate-stats?same_party=true&min_matches_played=" + PH_MIN, "ph").then(function (list) {
+		var m = (list || []).filter(function (x) { return x && x.matches_played >= PH_MIN; }).map(function (x) { return String(x.mate_id); });
+		try { localStorage.setItem(PH_PREFIX + a, JSON.stringify({ at: Date.now(), m: m })); } catch (x) { }
+		return m;
+	});
+}
+// the party history pairs of a line-up: [[a, b], ...] for players on the same side; asks PH_AT_ONCE at a time.
+// Resolves to { e: pairs, n: players answered, f: players failed }
+function partyHistory(sides) {
+	var all = Object.keys(sides), next = 0, pairs = [], n = 0, f = 0;
+	return new Promise(function (resolve) {
+		var running = 0;
+		function pump() {
+			if (next >= all.length && !running) return resolve({ e: pairs, n: n, f: f });
+			while (running < PH_AT_ONCE && next < all.length) {
+				(function (a) {
+					running++;
+					partyMates(a).then(function (m) {
+						n++;
+						m.forEach(function (b) { if (sides[b] && sides[b] === sides[a] && b !== a) pairs.push([a, b]); });
+					}, function () { f++; }).then(function () { running--; pump(); });
+				})(all[next++]);
+			}
+		}
+		pump();
+	});
+}
+// clears this computer's kept matches (scoreboards and the game's own matches)
+function clearSaved() {
+	var n = 0;
+	try { if (localStorage.getItem(SB_KEY) !== null) n++; localStorage.removeItem(SB_KEY); } catch (x) { }
+	try { n += DLRPV.clearNatives(); } catch (x) { }
+	return n;
 }
 
 // the job's list of accounts (param "accs", or another one)
@@ -586,6 +636,10 @@ var jobs = {
 			var nat = null;
 			try { nat = JSON.parse(P.get("nat") || "null"); } catch (x) { nat = null; }
 			if (nat) DLRPV.keepNatives(acc, nat);
+			// (build 119, natid: [start, hero, match id] of game-only matches the mod matched to a scoreboard)
+			var natid = null;
+			try { natid = JSON.parse(P.get("natid") || "null"); } catch (x) { natid = null; }
+			if (natid) DLRPV.idNatives(acc, natid);
 			// (build 115, sb=1: the scoreboards kept for this account ("sbs": match id -> {p: {acc: [...]}, dur, t}), before
 			// any row, so rows fill in from them after a restart)
 			if (P.get("sb") === "1") {
@@ -632,6 +686,7 @@ var jobs = {
 						if (done) return;
 						done = true;
 						try { sbPrune(acc, h0.d); } catch (x) { }
+						try { DLRPV.pruneNatives(acc, h0.d); } catch (x) { }
 						job.send({ k: "apidone" }, 0);
 						then();
 					}
@@ -823,13 +878,27 @@ var jobs = {
 			if (c && Date.now() - c.at < PARTY_KEEP_MS) return job.send({ k: "party", d: c.g }, 1);
 		} catch (x) { }
 		job.send({ k: "hi" }, 0);
+		// (build 119: two stages. Steam friends first (st 1), then who was in a party together before (st 2: the friends'
+		// groups joined by pairs with PH_MIN or more party games on record), which takes longer)
+		var profiles = null, ferr = "";
 		get("/v1/players/steam?account_ids=" + all.join(","))
-			.then(function (profiles) {
-				var groups = friendGroups(profiles || [], sides);
-				try { localStorage.setItem(key, JSON.stringify({ at: Date.now(), g: groups })); } catch (x) { }
-				job.send({ k: "party", d: groups }, 1);
-			})
-			.catch(function (err) { job.send({ k: "e", e: String(err) }, 1); });
+			.then(function (p) {
+				profiles = p || [];
+				job.send({ k: "party", d: friendGroups(profiles, sides), st: 1 }, 0);
+			}, function (err) { ferr = String(err); })
+			.then(function () { return partyHistory(sides); })
+			.then(function (h) {
+				if (!profiles && !h.n) return job.send({ k: "e", e: ferr || "no answer" }, 1);
+				var groups = friendGroups(profiles || [], sides, h.e);
+				// (kept only when both stages answered: a failed one is asked again next time)
+				if (profiles && !h.f) try { localStorage.setItem(key, JSON.stringify({ at: Date.now(), g: groups })); } catch (x) { }
+				job.send({ k: "party", d: groups, st: 2, ph: h.e.length, pn: h.n, pf: h.f }, 1);
+			});
+	},
+
+	// build 119: the settings' "Clear local saved matches": this computer's kept scoreboards and game matches
+	clearsaved: function (job) {
+		job.send({ k: "cleared", n: clearSaved() }, 1);
 	},
 
 	// rank badges of several players: those this browser keeps go out first, then the ones that changed

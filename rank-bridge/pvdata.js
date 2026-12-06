@@ -260,6 +260,48 @@ var DLRPV = (function () {
 		trimNatives(acc, NAT_ACCS);
 		return added;
 	}
+	function putNatives(acc, list) {
+		try { localStorage.setItem(NAT_PREFIX + acc, JSON.stringify({ at: Date.now(), d: list })); } catch (x) { }
+	}
+	// build 119: a kept match without an id (from the profile's boxes) gets the id of the scoreboard the mod matched it
+	// to: pairs [start, hero, id]; the same hero, start within 2 min. Returns how many got one
+	function idNatives(acc, pairs) {
+		if (!/^\d+$/.test(String(acc)) || !Array.isArray(pairs)) return 0;
+		var list = natives(acc), n = 0;
+		pairs.forEach(function (p) {
+			if (!Array.isArray(p)) return;
+			var st = Number(p[0]) || 0, hero = Number(p[1]) || 0, id = Math.round(Number(p[2]) || 0);
+			if (!(st > 1500000000) || !hero || !(id > 0)) return;
+			if (list.some(function (o) { return o[0] === id; })) return;
+			for (var i = 0; i < list.length; i++)
+				if (!list[i][0] && list[i][1] === hero && Math.abs(list[i][2] - st) <= 120) { list[i] = list[i].slice(); list[i][0] = id; n++; break; }
+		});
+		if (n) putNatives(acc, list);
+		return n;
+	}
+	// build 119: kept matches deadlock-api now has (the same id in its history) are dropped: its row has more. The ones
+	// the game called low priority stay (that word is not on deadlock-api's row). Returns how many went
+	function pruneNatives(acc, hist) {
+		if (!Array.isArray(hist) || !hist.length) return 0;
+		var ids = {};
+		hist.forEach(function (m) { if (m && m[M.id] > 0) ids[m[M.id]] = 1; });
+		var list = natives(acc), keep = list.filter(function (n) { return !(n[0] && ids[n[0]] && n[4] !== NAT_LOWPRI); });
+		if (keep.length === list.length) return 0;
+		putNatives(acc, keep);
+		return list.length - keep.length;
+	}
+	// build 119: every player's kept matches gone (the settings' "Clear local saved matches"). Returns how many lists
+	function clearNatives() {
+		var ks = [];
+		try {
+			for (var i = 0; i < localStorage.length; i++) {
+				var k = localStorage.key(i);
+				if (k && k.indexOf(NAT_PREFIX) === 0) ks.push(k);
+			}
+		} catch (x) { return 0; }
+		ks.forEach(function (k) { try { localStorage.removeItem(k); } catch (y) { } });
+		return ks.length;
+	}
 	// other players' kept ones beyond keep, the ones kept the longest ago first
 	function trimNatives(acc, keep) {
 		var all = [];
@@ -1243,6 +1285,6 @@ var DLRPV = (function () {
 
 	return { M: M, history: history, rankHistory: rankHistory, matches: matches, streaks: streaks, row: row, summary: summary, builds: builds, cachedBuilds: cachedBuilds, matchStats: matchStats, heroStats: heroStats,
 		stats: stats, deathModel: deathModel, withKda: withKda, best: best, rankPoints: rankPoints, itemStats: itemStats, mates: mates, mateHeroes: mateHeroes, sortMatches: sortMatches, fillStats: fillStats, counted: counted, keepHistory: keepHistory, readKept: readKept,
-		keepNatives: keepNatives, natives: natives, withNatives: withNatives, dayCounts: dayCounts,
+		keepNatives: keepNatives, natives: natives, withNatives: withNatives, dayCounts: dayCounts, idNatives: idNatives, pruneNatives: pruneNatives, clearNatives: clearNatives,
 		itemCards: itemCards, compactItem: compactItem, habits: habits, records: records, vsRank: vsRank, vsRankHeroes: vsRankHeroes, recordsSql: recordsSql };
 })();
