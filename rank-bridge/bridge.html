@@ -454,18 +454,19 @@ function partyMates(a) {
 	});
 }
 // the party history pairs of a line-up: [[a, b], ...] for players on the same side; asks PH_AT_ONCE at a time.
-// Resolves to { e: pairs, n: players answered, f: players failed }
+// Resolves to { e: pairs, n: players answered, f: players failed, d: players with any party mates on record }
 function partyHistory(sides) {
-	var all = Object.keys(sides), next = 0, pairs = [], n = 0, f = 0;
+	var all = Object.keys(sides), next = 0, pairs = [], n = 0, f = 0, d = 0;
 	return new Promise(function (resolve) {
 		var running = 0;
 		function pump() {
-			if (next >= all.length && !running) return resolve({ e: pairs, n: n, f: f });
+			if (next >= all.length && !running) return resolve({ e: pairs, n: n, f: f, d: d });
 			while (running < PH_AT_ONCE && next < all.length) {
 				(function (a) {
 					running++;
 					partyMates(a).then(function (m) {
 						n++;
+						m.length && d++;
 						m.forEach(function (b) { if (sides[b] && sides[b] === sides[a] && b !== a) pairs.push([a, b]); });
 					}, function () { f++; }).then(function () { running--; pump(); });
 				})(all[next++]);
@@ -901,7 +902,7 @@ var jobs = {
 				var groups = friendGroups(profiles || [], sides, h.e);
 				// (kept only when both stages answered: a failed one is asked again next time)
 				if (profiles && !h.f) try { localStorage.setItem(key, JSON.stringify({ at: Date.now(), g: groups })); } catch (x) { }
-				job.send({ k: "party", d: groups, st: 2, ph: h.e.length, pn: h.n, pf: h.f }, 1);
+				job.send({ k: "party", d: groups, st: 2, ph: h.e.length, pn: h.n, pf: h.f, pd: h.d }, 1);
 			});
 	},
 
