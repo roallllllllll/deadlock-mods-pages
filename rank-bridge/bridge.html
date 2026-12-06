@@ -474,11 +474,12 @@ function partyHistory(sides) {
 		pump();
 	});
 }
-// clears this computer's kept matches (scoreboards and the game's own matches)
+// clears this computer's kept scoreboards (the stats read from opened matches). Build 120: the game's own matches
+// (natives: the list of matches deadlock-api lacks) stay; 1.19 cleared them too, and older game-only matches were gone
+// from the list until All matches was read again
 function clearSaved() {
 	var n = 0;
 	try { if (localStorage.getItem(SB_KEY) !== null) n++; localStorage.removeItem(SB_KEY); } catch (x) { }
-	try { n += DLRPV.clearNatives(); } catch (x) { }
 	return n;
 }
 
@@ -896,7 +897,7 @@ var jobs = {
 			});
 	},
 
-	// build 119: the settings' "Clear local saved matches": this computer's kept scoreboards and game matches
+	// build 119: the settings' "Clear local saved matches": this computer's kept scoreboards (build 120: not the game matches)
 	clearsaved: function (job) {
 		job.send({ k: "cleared", n: clearSaved() }, 1);
 	},
