@@ -324,8 +324,8 @@ var DLRPV = (function () {
 		if (!nat.length) return list;
 		// (start times by hero: the history's and the ones added, so one match the game showed twice is added once)
 		// (build 123: or one hour off with the same length within 3 s: matches from before a daylight saving change. The
-		// game's date for them reads an hour off from deadlock-api's (October matches: Seven 34:41 at 10:01 and 9:01), and
-		// both rows showed, so Ranked + Unranked counted more matches than the profile)
+		// game's date for them reads an hour off from deadlock-api's, and both rows showed, so Ranked + Unranked counted
+		// more matches than the profile)
 		var ids = {}, starts = {}, add = [], byId = {};
 		function near(hero, t, dur) {
 			var s = starts[hero] || [];
