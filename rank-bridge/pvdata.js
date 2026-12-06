@@ -323,16 +323,23 @@ var DLRPV = (function () {
 		var nat = natives(acc);
 		if (!nat.length) return list;
 		// (start times by hero: the history's and the ones added, so one match the game showed twice is added once)
+		// (build 123: or one hour off with the same length within 3 s: matches from before a daylight saving change. The
+		// game's date for them reads an hour off from deadlock-api's (October matches: Seven 34:41 at 10:01 and 9:01), and
+		// both rows showed, so Ranked + Unranked counted more matches than the profile)
 		var ids = {}, starts = {}, add = [], byId = {};
-		function near(hero, t) {
+		function near(hero, t, dur) {
 			var s = starts[hero] || [];
-			for (var i = 0; i < s.length; i++) if (Math.abs(s[i] - t) <= 120) return true;
+			for (var i = 0; i < s.length; i++) {
+				var dt = Math.abs(s[i][0] - t);
+				if (dt <= 120) return true;
+				if (Math.abs(dt - 3600) <= 120 && dur > 0 && s[i][1] > 0 && Math.abs(s[i][1] - dur) <= 3) return true;
+			}
 			return false;
 		}
 		list.forEach(function (m) {
 			ids[m[M.id]] = 1;
 			byId[m[M.id]] = m;
-			(starts[m[M.hero]] || (starts[m[M.hero]] = [])).push(m[M.t]);
+			(starts[m[M.hero]] || (starts[m[M.hero]] = [])).push([m[M.t], m[M.dur]]);
 		});
 		nat.forEach(function (n) {
 			var lp = n[4] === NAT_LOWPRI ? 1 : 0;
@@ -341,9 +348,9 @@ var DLRPV = (function () {
 				if (lp && byId[n[0]]) byId[n[0]][M.lp] = 1;
 				return;
 			}
-			if (near(n[1], n[2])) return;
+			if (near(n[1], n[2], n[3])) return;
 			if (n[0]) ids[n[0]] = 1;
-			(starts[n[1]] || (starts[n[1]] = [])).push(n[2]);
+			(starts[n[1]] || (starts[n[1]] = [])).push([n[2], n[3]]);
 			// (souls: builds <= 103 kept the boxes' thousands as they were (36 for 36k); build 106)
 			var nw = n[7] > 0 && n[7] < 1000 ? n[7] * 1000 : n[7] || 0;
 			add.push([n[0] || -n[2], n[1], n[2], n[3], lp ? 1 : n[4], n[5], n[6], null, null, null, nw, 0, 0, null, 0, 0, 0, 0, 1, lp]);
@@ -490,8 +497,12 @@ var DLRPV = (function () {
 			if (m[M.badge] > 0 && m[M.t] > e[5]) { e[5] = m[M.t]; e[4] = m[M.badge]; }
 		});
 		s.ss = Object.keys(by).map(function (k) { return by[k].slice(0, 5); }).sort(function (a, b) { return b[0] - a[0]; });
-		var sel = matches(list, f), t = [0, 0, 0, 0, 0, 0, 0];
-		sel.forEach(function (m) { t[0]++; t[1] += m[M.win]; t[2] += m[M.nw]; t[3] += m[M.dur]; t[4] += m[M.k]; t[5] += m[M.d]; t[6] += m[M.a]; });
+		// (build 123: t[7]: the matches in the souls total. Street Brawl rows show no souls, so they are left out of it)
+		var sel = matches(list, f), t = [0, 0, 0, 0, 0, 0, 0, 0];
+		sel.forEach(function (m) {
+			t[0]++; t[1] += m[M.win]; t[3] += m[M.dur]; t[4] += m[M.k]; t[5] += m[M.d]; t[6] += m[M.a];
+			if (modeCode(m) !== 9 && m[M.nw] > 0) { t[2] += m[M.nw]; t[7]++; }
+		});
 		s.f = t;
 		return s;
 	}
