@@ -480,7 +480,15 @@ function partyHistory(sides) {
 function clearSaved() {
 	var n = 0;
 	try { if (localStorage.getItem(SB_KEY) !== null) n++; localStorage.removeItem(SB_KEY); } catch (x) { }
+	try { localStorage.setItem(SBCLR_KEY, String(Date.now())); } catch (x) { }
 	return n;
+}
+// build 120: when the saved scoreboards were last cleared (ms, 0 never). Each screen of the game gets it with the
+// settings ("cfg" answers: clr), so every screen drops its own copies, not only the settings screen (they don't share
+// the attributes the mod keeps on the UI root: the 1.19 / first 1.20 test)
+var SBCLR_KEY = "dlr_sbclr";
+function storedClr() {
+	try { return Number(localStorage.getItem(SBCLR_KEY)) || 0; } catch (x) { return 0; }
 }
 
 // the job's list of accounts (param "accs", or another one)
@@ -851,7 +859,7 @@ var jobs = {
 
 	// the mod's settings (switches), kept in this browser's storage: cfg sends them, setcfg (c: JSON) keeps new ones
 	cfg: function (job) {
-		job.send({ k: "cfg", d: storedCfg() }, 1);
+		job.send({ k: "cfg", d: storedCfg(), clr: storedClr() }, 1);
 	},
 	setcfg: function (job) {
 		var c = {};
@@ -862,7 +870,7 @@ var jobs = {
 			if (/^[a-z]{1,16}$/.test(k) && (typeof c[k] === "boolean" || (typeof c[k] === "string" && /^[a-z0-9]{1,12}$/.test(c[k])))) kept[k] = c[k];
 		});
 		try { localStorage.setItem(CFG_KEY, JSON.stringify({ at: Date.now(), c: kept })); } catch (x) { }
-		job.send({ k: "cfg", d: kept }, 1);
+		job.send({ k: "cfg", d: kept, clr: storedClr() }, 1);
 	},
 
 	// Steam friends grouped per team of a match (f / e: the two teams' accounts), for the party markers. The same
@@ -899,7 +907,8 @@ var jobs = {
 
 	// build 119: the settings' "Clear local saved matches": this computer's kept scoreboards (build 120: not the game matches)
 	clearsaved: function (job) {
-		job.send({ k: "cleared", n: clearSaved() }, 1);
+		var n = clearSaved();
+		job.send({ k: "cleared", n: n, t: storedClr() }, 1);
 	},
 
 	// rank badges of several players: those this browser keeps go out first, then the ones that changed
@@ -921,7 +930,7 @@ var jobs = {
 	allbadges: function (job) {
 		var now = Date.now(), items = [], accs = accounts(job), since = Number(job.P.get("since")) || 0;
 		// mod builds with settings (sz=2) get them along with the badges
-		if (Number(job.P.get("sz")) >= 2) job.send({ k: "cfg", d: storedCfg() }, 0);
+		if (Number(job.P.get("sz")) >= 2) job.send({ k: "cfg", d: storedCfg(), clr: storedClr() }, 0);
 		storedKeys(BADGE_PREFIX).forEach(function (acc) {
 			var e = storedBadge(acc);
 			// without a season flag (kept before seasons were known) it goes out as hours old: looked up again soon
