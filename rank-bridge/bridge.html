@@ -592,7 +592,7 @@ var jobs = {
 				var sbs = sbKept(), mine = {};
 				Object.keys(sbs).forEach(function (id) {
 					var e = sbs[id], pa = e && e.p && e.p[acc];
-					if (pa) { var o = {}; o[acc] = pa; mine[id] = { p: o, dur: e.dur, t: e.t }; }
+					if (pa) { var o = {}; o[acc] = pa; mine[id] = { p: o, dur: e.dur, t: e.t, st: e.st || 0 }; }
 				});
 				job.sendMap("sbs", mine, 0);
 			}
@@ -692,7 +692,7 @@ var jobs = {
 					if (!v[8] && pl[a] && pl[a][8]) v = v.slice(), v[8] = pl[a][8];
 					pl[a] = v;
 				});
-				kept[id] = { p: pl, dur: Number(e.dur) || old.dur || 0, t: Number(e.t) || old.t || Date.now() };
+				kept[id] = { p: pl, dur: Number(e.dur) || old.dur || 0, t: Number(e.t) || old.t || Date.now(), st: Number(e.st) || old.st || 0 };
 				n++;
 			});
 			var ks = Object.keys(kept);
