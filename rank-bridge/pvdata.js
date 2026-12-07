@@ -962,24 +962,29 @@ var DLRPV = (function () {
 			});
 		});
 	}
-	function vsRank(acc, tier) {
-		tier = Math.max(0, Math.min(11, Math.floor(Number(tier) || 0)));
+	// (build 134, un: "vs all players": the other side is every unranked match (match_mode=unranked, no badge filter);
+	// the player's side stays as for vs rank)
+	function vrMode(tier, un) {
+		return un ? "&match_mode=unranked" : vrBadges(tier);
+	}
+	function vsRank(acc, tier, un) {
+		tier = un ? 0 : Math.max(0, Math.min(11, Math.floor(Number(tier) || 0)));
 		var since = vrSince();
-		var rank = cached("dlr_pv_vrr_" + tier, VR_KEEP, function () {
-			return api("/v1/analytics/game-stats?game_mode=normal&min_unix_timestamp=" + since + vrBadges(tier)).then(vrRow);
+		var rank = cached("dlr_pv_vrr_" + (un ? "u" : tier), VR_KEEP, function () {
+			return api("/v1/analytics/game-stats?game_mode=normal&min_unix_timestamp=" + since + vrMode(tier, un)).then(vrRow);
 		});
 		return Promise.all([vrMine(acc), rank]).then(function (x) {
-			return { b: tier, all: x[0][1], y: x[0][0], r: x[1] };
+			return { b: tier, u: un ? 1 : 0, all: x[0][1], y: x[0][0], r: x[1] };
 		});
 	}
-	function vsRankHeroes(acc, tier, all) {
-		tier = Math.max(0, Math.min(11, Math.floor(Number(tier) || 0)));
+	function vsRankHeroes(acc, tier, all, un) {
+		tier = un ? 0 : Math.max(0, Math.min(11, Math.floor(Number(tier) || 0)));
 		var since = vrSince();
 		var mine = cached("dlr_pv_vrhy_" + acc + "_" + (all ? 1 : 0), 30 * MIN, function () {
 			return api("/v1/players/hero-stats?account_ids=" + acc + "&game_mode=normal" + (all ? "" : "&min_unix_timestamp=" + since));
 		});
-		var rank = cached("dlr_pv_vrhr_" + tier, VR_KEEP, function () {
-			return api("/v1/analytics/hero-stats?game_mode=normal&min_unix_timestamp=" + since + vrBadges(tier)).then(function (list) {
+		var rank = cached("dlr_pv_vrhr_" + (un ? "u" : tier), VR_KEEP, function () {
+			return api("/v1/analytics/hero-stats?game_mode=normal&min_unix_timestamp=" + since + vrMode(tier, un)).then(function (list) {
 				var out = {};
 				(list || []).forEach(function (h) {
 					var n = h.matches || 0;

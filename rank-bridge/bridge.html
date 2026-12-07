@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=7c118cc7be"></script><script src="playstyle.js?v=35b1800f2a"></script><script src="pvdata.js?v=1e1e46ea26"></script><script>
+<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=7c118cc7be"></script><script src="playstyle.js?v=35b1800f2a"></script><script src="pvdata.js?v=74c0d9c00b"></script><script>
 // Bridge page of the Deadlock rank mod, opened by the game in a hidden HTML panel (the game's HTML panels only open
 // http(s) pages, so it is hosted on GitHub Pages):
 //   bridge.html#job=<profile|ranks|allbadges|party>&p=<title prefix>&q=<request id>&acc=<account>|accs=<accounts>|f=..&e=..
@@ -808,11 +808,12 @@ var jobs = {
 			DLRPV.itemStats(acc, Number(P.get("hero")) || 0).then(function (rows) { job.sendList("ib", rows, 1); }, fail);
 		} else if (part === "vr") {
 			// you vs your rank (part=vr&tier=): kind "vr", then the heroes as list "vrh" (pvdata.js vsRank / vsRankHeroes)
-			var vt = Number(P.get("tier")) || 0;
-			DLRPV.vsRank(acc, vt).then(function (r) {
+			// (build 134, un=1: vs all players, every unranked match)
+			var vt = Number(P.get("tier")) || 0, vu = P.get("un") === "1";
+			DLRPV.vsRank(acc, vt, vu).then(function (r) {
 				job.send({ k: "vr", d: r }, 0);
 				// (then every hero's rank average as map "vrr", for the Vanilla view's heroes)
-				return DLRPV.vsRankHeroes(acc, vt, r.all).then(function (h) { job.sendList("vrh", h.rows, 0); job.sendMap("vrr", h.rank, 1); }, function () { job.send({ k: "done" }, 1); });
+				return DLRPV.vsRankHeroes(acc, vt, r.all, vu).then(function (h) { job.sendList("vrh", h.rows, 0); job.sendMap("vrr", h.rank, 1); }, function () { job.send({ k: "done" }, 1); });
 			}, fail);
 		} else if (part === "rcx") {
 			// the records from match details (part=rcx&hero=): kind "rcx", pvdata.js recordsSql
