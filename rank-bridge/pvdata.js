@@ -1314,7 +1314,8 @@ var DLRPV = (function () {
 			by[sn].slice().sort(function (x, y) { return x[M.t] - y[M.t]; }).forEach(function (m) {
 				if (m[M.mode] !== 4 || place[m[M.id] > 0 ? m[M.id] : "t" + m[M.t]]) return;
 				run = m[M.win] ? run + 1 : 0;
-				if (typeof m[M.delta] === "number" || !(m[M.id] > 0)) return;
+				// (game-only rows too: their id is the game's or minus their start, as withNatives gives them)
+				if (typeof m[M.delta] === "number" || !m[M.id]) return;
 				pts[m[M.id]] = m[M.win] ? base + (run >= 3 ? [70, 90, 110, 130][Math.min(run, 6) - 3] : 0) : m[M.prot] ? 0 : -base;
 			});
 		});
@@ -1329,6 +1330,9 @@ var DLRPV = (function () {
 
 	function rankHistory(acc, season) {
 		return Promise.all([history(acc, false), DLRPage.loadSeasons()]).then(function (r) {
+			// (build 148: with the game's own rows: a finished season's match only the game has (season 1's 10/18 loss)
+			// takes the season's rules and is on the line, in the hover and counted)
+			r[0] = { d: withNatives(acc, r[0].d) };
 			var pts = [], seen = {}, F = rankedFix(acc, r[0].d);
 			r[0].d.forEach(function (m) {
 				// (build 147: no placements; a match with kept points but no badge too: the chart works its badge out)
@@ -1354,6 +1358,9 @@ var DLRPV = (function () {
 			// (build 147: placements left out: the season's games are the rated ones; kept points fill missing ones)
 			r[0].d.filter(function (m) { return m[M.mode] === 4 && m[M.t] && DLRPage.seasonAt(m[M.t]).n === cur && !isPlace(F, m); })
 				.sort(function (x, y) { return x[M.t] - y[M.t]; }).forEach(function (m) {
+					// (build 148: a game-only row counts once it has points (a finished season's take the rules); the current
+					// season's join through the mod's own count (seasonNums), as before)
+					if (m[M.nat] && deltaOf(F, m) === null) return;
 					st[0]++;
 					if (m[M.win]) { st[1]++; run++; lost = 0; if (run > st[6]) st[6] = run; } else { lost++; run = 0; if (lost > st[8]) st[8] = lost; }
 					st[9] = run ? run : -lost;
@@ -1369,7 +1376,7 @@ var DLRPV = (function () {
 			r[0].d.forEach(function (m) { if (m[M.mode] === 4 && m[M.t]) byT[m[M.t]] = m; });
 			var hm = mine.map(function (x) {
 				var m = byT[x[0]];
-				return m ? [m[M.id], m[M.hero], m[M.win], deltaOf(F, m), m[M.k], m[M.d], m[M.a], x[2], m[M.cal], m[M.prot], m[M.nw], x[0]] :
+				return m ? [m[M.id] > 0 ? m[M.id] : 0, m[M.hero], m[M.win], deltaOf(F, m), m[M.k] || 0, m[M.d] || 0, m[M.a] || 0, x[2], m[M.cal] || 0, m[M.prot] || 0, m[M.nw] || 0, x[0]] :
 					[0, 0, -1, null, 0, 0, 0, x[2], 0, 0, 0, x[0]];
 			});
 			var sl = DLRPage.seasons(), t0 = 0, t1 = 0;
