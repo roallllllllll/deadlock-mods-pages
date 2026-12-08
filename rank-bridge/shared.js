@@ -284,6 +284,9 @@ var DLRPage = (function () {
 	function guessLast(points, from, to, season) {
 		var lo = -Infinity, hi = Infinity, since = 0;
 		for (var i = to; i >= from; i--) {
+			// (build 148: a match with points but no badge (the season's newest can be one) is passed over, its points
+			// counted: 1.47 stopped there and a season ending on one had no guess, so its badgeless matches were dropped)
+			if (!points[i][1]) { since += points[i][2] || 0; continue; }
 			var r = range(points[i][1], season);
 			if (!r) break;
 			var l = Math.max(lo, r.start + since), h = Math.min(hi, r.start + r.need - 1 + since);

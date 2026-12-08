@@ -1303,6 +1303,21 @@ var DLRPV = (function () {
 			if (!ms.some(function (m) { return m[M.cal]; })) return;
 			ms.slice().sort(function (x, y) { return x[M.t] - y[M.t]; }).slice(0, 8).forEach(function (m) { place[m[M.id] > 0 ? m[M.id] : "t" + m[M.t]] = 1; });
 		});
+		// (build 148: a finished season's rated match deadlock-api has no points for (any profile) takes the season's
+		// rules: a loss -base (0 with a shield used), a win +base plus the streak bonus (+70 at the 3rd win in a row,
+		// then 90 / 110 / 130). Season 1 (deadlock-api's ranked_delta on season 1 rows): base 300, same bonus as season 2
+		// (350). The current season is left to the mod's own calculation (rkState). Kept points still win (below))
+		var BASE = { 1: 300, 2: 350 }, curS = DLRPage.seasonAt(Math.floor(Date.now() / 1000)).n;
+		Object.keys(by).forEach(function (sn) {
+			var base = BASE[sn], run = 0;
+			if (!base || Number(sn) === curS) return;
+			by[sn].slice().sort(function (x, y) { return x[M.t] - y[M.t]; }).forEach(function (m) {
+				if (m[M.mode] !== 4 || place[m[M.id] > 0 ? m[M.id] : "t" + m[M.t]]) return;
+				run = m[M.win] ? run + 1 : 0;
+				if (typeof m[M.delta] === "number" || !(m[M.id] > 0)) return;
+				pts[m[M.id]] = m[M.win] ? base + (run >= 3 ? [70, 90, 110, 130][Math.min(run, 6) - 3] : 0) : m[M.prot] ? 0 : -base;
+			});
+		});
 		try {
 			var c = (JSON.parse(localStorage.getItem("dlr_cfg") || "null") || {}).c || {};
 			if (String(c.me || "") === String(acc) && c.pg) Object.keys(c.pg).forEach(function (id) { if (c.pg[id] && c.pg[id][2] !== 1) pts[id] = c.pg[id][0]; });
