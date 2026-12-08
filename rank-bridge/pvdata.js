@@ -447,6 +447,22 @@ var DLRPV = (function () {
 			n = m[M.win] && m[M.delta] > 0 ? n + 1 : 0;
 			out[m[M.id]] = n;
 		});
+		// (build 145: placements the game-only rows can't say: in a season where deadlock-api flags placement matches
+		// (a player's first ranked season; none in later ones), the season's first 8 ranked matches are the placements,
+		// so a game-only one among them is a placement of 0 points. Keyed "p" + start: game-only rows may have no id)
+		var by = {};
+		list.forEach(function (m) {
+			if (m[M.mode] !== 4 || !m[M.t]) return;
+			var sn = DLRPage.seasonAt(m[M.t]).n;
+			(by[sn] = by[sn] || []).push(m);
+		});
+		Object.keys(by).forEach(function (sn) {
+			var ms = by[sn];
+			if (!ms.some(function (m) { return m[M.cal]; })) return;
+			ms.sort(function (x, y) { return x[M.t] - y[M.t]; }).slice(0, 8).forEach(function (m) {
+				if (m[M.nat] && m[M.delta] === null) out["p" + m[M.t]] = 1;
+			});
+		});
 		return out;
 	}
 
@@ -454,14 +470,16 @@ var DLRPV = (function () {
 	// none), note (0, 1 placement, 2 demotion protection, n >= 3: ranked win streak of n), left the match, from the
 	// game only (1: no kills / deaths / assists known)]
 	function row(m, st) {
-		var note = 0;
-		if (m[M.mode] === 4 && m[M.delta] !== null) {
+		var note = 0, dl = m[M.mode] === 4 ? m[M.delta] : null;
+		if (dl === null && m[M.mode] === 4 && st && st["p" + m[M.t]]) { dl = 0; note = 1; }
+		else if (m[M.mode] === 4 && m[M.delta] !== null) {
 			if (m[M.cal]) note = 1;
-			else if (m[M.delta] < 0 && m[M.prot]) note = 2;
+			// (build 145: also a loss of 0 points with a shield used: at 0 in the subrank the shield takes the whole loss)
+			else if ((m[M.delta] < 0 || (m[M.delta] === 0 && !m[M.win])) && m[M.prot]) note = 2;
 			else if (m[M.delta] > 0 && st[m[M.id]] >= 3) note = st[m[M.id]];
 		}
 		return [m[M.id], m[M.hero], m[M.t], m[M.dur], modeCode(m), m[M.win], m[M.k], m[M.d], m[M.a], m[M.nw],
-			m[M.mode] === 4 ? m[M.delta] : null, note, m[M.left], m[M.nat] ? 1 : 0];
+			dl, note, m[M.left], m[M.nat] ? 1 : 0];
 	}
 
 	function smurf(list, g) {
