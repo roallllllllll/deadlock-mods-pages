@@ -5,7 +5,7 @@ svg { display: block; }
 </style>
 <body>
 <script src="shared.js?v=1b045cb0ab"></script>
-<script src="pvdata.js?v=13436c29f2"></script>
+<script src="pvdata.js?v=71b27cd9cd"></script>
 <script>
 // Rank history chart of the profile page: rank-history.html#acc=<account>&p=<title prefix>&q=<request id>
 //   &n=<the 12 tier names, in the game's language>&pl=<"points" in the game's language>
@@ -200,6 +200,8 @@ function start() {
 		var have = [];
 		all.forEach(function (p) { if (have.indexOf(p[3]) < 0) have.push(p[3]); });
 		if (!all.length) return DLRPage.tell(P, "empty", { ss: [], s: 0 });
+		// (build 148: a season asked for without points shows empty, not the newest season's line)
+		if (want && have.indexOf(want) < 0) return DLRPage.tell(P, "empty", { ss: have, s: want });
 		var shown = have.indexOf(want) >= 0 ? want : have[have.length - 1];
 		var series = all.filter(function (p) { return p[3] === shown; });
 		// the points the mod's columns have (a newer match kept since: on the chart the next time)

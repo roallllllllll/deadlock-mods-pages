@@ -506,11 +506,12 @@ var DLRPV = (function () {
 		var used = {};
 		list.forEach(function (m) { used[m[M.hero]] = (used[m[M.hero]] || 0) + 1; });
 		s.hs = Object.keys(used).map(function (h) { return [Number(h), used[h]]; }).sort(function (a, b) { return b[1] - a[1]; });
-		var by = {};
+		var by = {}, F = rankedFix(null, list);
 		list.forEach(function (m) {
 			if (m[M.mode] !== 4) return;
 			var n = DLRPage.seasonAt(m[M.t]).n, e = by[n] || (by[n] = [n, 0, 0, 0, 0, 0]);
-			e[1]++; e[2] += m[M.win];
+			// (build 148: games / wins are the rated matches: placements left out, as on the season chart)
+			if (!isPlace(F, m)) { e[1]++; e[2] += m[M.win]; }
 			if (m[M.badge] > e[3]) e[3] = m[M.badge];
 			if (m[M.badge] > 0 && m[M.t] > e[5]) { e[5] = m[M.t]; e[4] = m[M.badge]; }
 		});
@@ -1288,8 +1289,12 @@ var DLRPV = (function () {
 	// out from the line). -> { place: {id or "t"+start: 1}, pts: {id: points} }
 	function rankedFix(acc, d) {
 		var place = {}, pts = {}, by = {};
+		// (build 148: with the game's own rows too: deadlock-api lacks some placements, so its first 8 ranked matches of
+		// season 1 held rated ones; 1.47 left no season 1 point and the chart fell back to season 2)
+		if (acc && typeof withNatives === "function") d = withNatives(acc, d);
 		d.forEach(function (m) {
-			if (m[M.mode] !== 4 || !m[M.t]) return;
+			// (a row the game marks placement (mode 8) holds a place among the first 8 too)
+			if ((m[M.mode] !== 4 && m[M.mode] !== 8) || !m[M.t]) return;
 			var sn = DLRPage.seasonAt(m[M.t]).n;
 			(by[sn] = by[sn] || []).push(m);
 		});
@@ -1322,6 +1327,8 @@ var DLRPV = (function () {
 			var kept = typeof stored === "function" ? stored(acc) : null, g = kept && kept.g;
 			var all = DLRPage.curve(pts, g ? [g[0], g[1]] : null), ss = [];
 			all.forEach(function (x) { if (ss.indexOf(x[3]) < 0) ss.push(x[3]); });
+			// (build 148: a season asked for that has no point gets nothing, not the newest season's line and numbers)
+			if (season && ss.indexOf(season) < 0) return { t0: 0, t1: 0, s: season, ss: ss, p: [], b: [0, 0], st: null, hm: [] };
 			var cur = ss.indexOf(season) >= 0 ? season : ss[ss.length - 1] || 0;
 			var mine = all.filter(function (x) { return x[3] === cur; }), step = Math.max(1, mine.length / RH_MAX), out = [];
 			for (var i = 0; i < mine.length; i += step) out.push(mine[Math.floor(i)]);
