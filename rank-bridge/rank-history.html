@@ -159,11 +159,20 @@ function addOwn(d, own) {
 		return v.length === 4 && v[0] > 0 && v[1] > 0 && v.every(function (n) { return isFinite(n); }) ? v : null;
 	}).filter(Boolean);
 	if (!rows.length || !d) return d;
-	var pts = (d.points || []).slice(), lastT = pts.length ? pts[pts.length - 1][0] : 0, add = rows.filter(function (v) { return v[0] > lastT + 60; });
-	if (!add.length) return d;
-	add.forEach(function (v) { pts.push([v[0], v[1], v[3]]); });
-	var e = add[add.length - 1], r = DLRPage.range(e[1], DLRPage.seasonAt(e[0]));
-	var m = e[1] % 10 === 6 ? 1500 : 1000;
+	// (build 141: a match deadlock-api has too takes the mod's badge and points: deadlock-api's points for a protected
+	// loss can be missing (0), which put the matches before it a subrank part too low)
+	var pts = (d.points || []).slice(), ch = 0;
+	rows.forEach(function (v) {
+		for (var i = 0; i < pts.length; i++)
+			if (Math.abs(pts[i][0] - v[0]) <= 60) { pts[i] = [pts[i][0], v[1], v[3]]; ch = 1; return; }
+		pts.push([v[0], v[1], v[3]]);
+		ch = 1;
+	});
+	if (!ch) return d;
+	pts.sort(function (a, b) { return a[0] - b[0]; });
+	var e = rows[rows.length - 1];
+	if (pts[pts.length - 1][1] !== e[1] || Math.abs(pts[pts.length - 1][0] - e[0]) > 60) return { points: pts, last: d.last, now: d.now };
+	var r = DLRPage.range(e[1], DLRPage.seasonAt(e[0])), m = e[1] % 10 === 6 ? 1500 : 1000;
 	return { points: pts, last: r ? [e[1], r.start + Math.round(e[2] * r.need / m)] : null, now: null };
 }
 
