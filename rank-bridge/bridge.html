@@ -397,12 +397,12 @@ function cfgObj(k, v) {
 			Object.prototype.hasOwnProperty.call(v, a) && /^\d{1,12}$/.test(a) && v[a] > 0 && n < 20 && ((o[a] = Math.floor(v[a])), n++);
 		return n ? o : null;
 	}
-	// build 138: pg, match id -> [points, unix s] from the post-game ranked screen (dlr_postgame.js), at most 20: the
+	// build 138: pg, match id -> [points, unix s, kind: 0 taken, 1 the post-game screen's (wanted), 2 protected] (build 139) (dlr_postgame.js), at most 20: the
 	// session's dlr_pgr alone was gone after a restart
 	if ("pg" === k) {
 		for (var b in v)
 			Object.prototype.hasOwnProperty.call(v, b) && /^\d{1,12}$/.test(b) && Array.isArray(v[b]) && "number" == typeof v[b][0] && isFinite(v[b][0]) && Math.abs(v[b][0]) < 1e4 && n < 20 &&
-				((o[b] = [Math.round(v[b][0]), Math.floor(Number(v[b][1]) || 0)]), n++);
+				((o[b] = [Math.round(v[b][0]), Math.floor(Number(v[b][1]) || 0), [0, 1, 2].indexOf(v[b][2]) > 0 ? v[b][2] : 0]), n++);
 		return n ? o : null;
 	}
 	return null;
@@ -627,8 +627,15 @@ var jobs = {
 			// latest ranked match; null for Eternus), 1 if that match is from an earlier season, its season number]
 			var t = r.last_match && r.last_match.start_time, old = oldSeason(r), pr = DLRPage.progress(r.badge, fp, t);
 			var streak = old ? 0 : winStreak(r);
-			// [.., win streak (current season)]
-			saved.g = [r.badge, fp, pr ? pr.pts : null, pr ? pr.need : null, old ? 1 : 0, t ? DLRPage.seasonAt(t).n : 0, streak];
+			// [.., win streak (current season), build 138: that match's start (unix s), the demotion shields left after it
+			// (null when unknown: a win, which may rank up and give some)]
+			// (build 140: a match that moved you down a subrank gives one (none above Phantom I); one that moved you up gives
+			// some too, how many with the cap is unverified: unknown then)
+			var lm = r.last_match || {}, shl = null, i0 = lm.player_rank_initial_flat_progress, st0 = pr ? fp - pr.pts : null;
+			var up = pr && typeof i0 === "number" && i0 < st0, down = pr && typeof i0 === "number" && i0 >= st0 + pr.need;
+			if (typeof lm.player_rank_initial_demotion_protection_games === "number" && !up)
+				shl = Math.min(3, Math.max(0, lm.player_rank_initial_demotion_protection_games - (lm.player_rank_consumed_demotion_protection ? 1 : 0)) + (down && r.badge <= 91 ? 1 : 0));
+			saved.g = [r.badge, fp, pr ? pr.pts : null, pr ? pr.need : null, old ? 1 : 0, t ? DLRPage.seasonAt(t).n : 0, streak, t || 0, shl];
 			storeBadge(acc, r.badge, old, streak);
 			store(acc, saved);
 			give({ k: "g", d: saved.g });
