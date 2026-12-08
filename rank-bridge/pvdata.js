@@ -1137,7 +1137,7 @@ var DLRPV = (function () {
 	// k, d, a] (side "with") , b: [name, games, wins]
 	// best duo }
 	function mates(acc, side, season) {
-		var key = "dlr_pv_mt8_" + acc + "_" + side + "_" + season;
+		var key = "dlr_pv_mt9_" + acc + "_" + side + "_" + season;
 		return cached(key, 15 * MIN, function () { return loadMates(acc, side, season); }).then(function (d) {
 			// (names missing: the next look asks again rather than keep account numbers for a quarter of an hour)
 			if (d && d.miss) try { localStorage.setItem(key, JSON.stringify({ d: d, at: Date.now() - 14 * MIN })); } catch (x) { }
@@ -1243,7 +1243,7 @@ var DLRPV = (function () {
 					// games don't win it, minus my usual party win %) + KDA lift (1 point per 10% my KDA with them beats my usual
 					// party KDA), among those with DUO_MIN games together or more. "Usual" is my party games (with anyone in
 					// this list); under DUO_BASE_MIN of them, all my games
-					var DUO_PRIOR = 10, DUO_MIN = 5, DUO_BASE_MIN = 10;
+					var DUO_PRIOR = 30, DUO_MIN = 5, DUO_BASE_MIN = 10;
 					// (build 149: the baseline leaves this mate's own games out: with one main duo partner, "my party games"
 					// were mostly theirs, so their score drifted to 0 however well we did together. own[acc] = [games, wins,
 					// k, d, a] of my counted party games (this season) with them; KDA from deadlock-api rows only)
@@ -1267,6 +1267,24 @@ var DLRPV = (function () {
 					}
 					// (Win ± against the same baseline as Duo Score)
 					rows.forEach(function (x) { x[14] = x[2] ? Math.round(100 * (x[3] / x[2] - baseOf(x[0])[0])) : null; });
+					// (build 149: the padding is worked out from this player's mates (empirical Bayes): how much their win %
+					// together spreads beyond what luck alone gives at those game counts is the real duo effect (tau^2); the
+					// padding = luck per game ÷ tau^2 = b(1-b) / tau^2, kept within 10-60. Needs 3+ mates with DUO_MIN games;
+					// else 30. Little real spread -> more padding, scores stay modest; a duo that really stands out shows)
+					(function () {
+						var ds = [];
+						rows.forEach(function (x) {
+							if (x[2] < DUO_MIN) return;
+							var b0 = baseOf(x[0])[0], d0 = x[3] / x[2] - b0;
+							ds.push([d0 * d0, b0 * (1 - b0), b0 * (1 - b0) / x[2]]);
+						});
+						if (ds.length < 3) return;
+						var tau = 0, luck = 0;
+						ds.forEach(function (z) { tau += z[0] - z[2]; luck += z[1]; });
+						tau /= ds.length; luck /= ds.length;
+						DUO_PRIOR = tau > 0 ? Math.max(10, Math.min(60, Math.round(luck / tau))) : 60;
+					})();
+					out.dp = DUO_PRIOR;
 					var scored = rows.filter(function (x) { return x[2] >= DUO_MIN; }).map(function (x) {
 						var B = baseOf(x[0]), base = B[0], kdaAll = B[1];
 						var lift = 100 * ((x[3] + DUO_PRIOR * base) / (x[2] + DUO_PRIOR) - base);
