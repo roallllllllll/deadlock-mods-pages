@@ -1143,10 +1143,13 @@ var DLRPV = (function () {
 				if (!m[M.nat]) { all[2] += m[M.k] || 0; all[3] += m[M.d] || 0; all[4] += m[M.a] || 0; }
 			});
 			var ranks = list.length ? api("/v1/players/rank?account_ids=" + list.map(function (x) { return x[0]; }).join(",")).then(function (rl) {
+				// (build 137: an answer without the newest match's rank data keeps the last known badge, bridge.html rankFix)
+				return typeof rankFix === "function" ? rankFix(rl) : rl;
+			}).then(function (rl) {
 				var out = {}, start = DLRPage.seasonAt(Date.now() / 1000).start;
 				(rl || []).forEach(function (x) {
 					var b = typeof x.badge === "number" ? x.badge : 0, t = x.last_match && x.last_match.start_time;
-					out[x.account_id] = [b, b > 0 && t && start && t < start ? 1 : 0];
+					out[x.account_id] = [b, x.pending ? (x.keptOld ? 1 : 0) : b > 0 && t && start && t < start ? 1 : 0];
 				});
 				return out;
 			}, function () { return {}; }) : Promise.resolve({});

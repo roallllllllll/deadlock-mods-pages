@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=7c118cc7be"></script><script src="playstyle.js?v=35b1800f2a"></script><script src="pvdata.js?v=74c0d9c00b"></script><script>
+<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=7c118cc7be"></script><script src="playstyle.js?v=35b1800f2a"></script><script src="pvdata.js?v=6e15c97f6d"></script><script>
 // Bridge page of the Deadlock rank mod, opened by the game in a hidden HTML panel (the game's HTML panels only open
 // http(s) pages, so it is hosted on GitHub Pages):
 //   bridge.html#job=<profile|ranks|allbadges|party>&p=<title prefix>&q=<request id>&acc=<account>|accs=<accounts>|f=..&e=..
@@ -397,6 +397,14 @@ function cfgObj(k, v) {
 			Object.prototype.hasOwnProperty.call(v, a) && /^\d{1,12}$/.test(a) && v[a] > 0 && n < 20 && ((o[a] = Math.floor(v[a])), n++);
 		return n ? o : null;
 	}
+	// build 138: pg, match id -> [points, unix s] from the post-game ranked screen (dlr_postgame.js), at most 20: the
+	// session's dlr_pgr alone was gone after a restart
+	if ("pg" === k) {
+		for (var b in v)
+			Object.prototype.hasOwnProperty.call(v, b) && /^\d{1,12}$/.test(b) && Array.isArray(v[b]) && "number" == typeof v[b][0] && isFinite(v[b][0]) && Math.abs(v[b][0]) < 1e4 && n < 20 &&
+				((o[b] = [Math.round(v[b][0]), Math.floor(Number(v[b][1]) || 0)]), n++);
+		return n ? o : null;
+	}
 	return null;
 }
 
@@ -528,6 +536,32 @@ function storedClr() {
 	try { return Number(localStorage.getItem(SBCLR_KEY)) || 0; } catch (x) { return 0; }
 }
 
+// build 137: deadlock-api's /rank takes the rank of a player's newest match, and fills a match's rank data a while
+// after it: until then the answer is badge 0 with every rank field of last_match null, which read as unranked (a
+// player's rank gone from lists and the header right after his ranked match, while the Showcase chart had it).
+// Such an answer keeps the last known badge: the stored one, else the newest ranked match's badge in his match history
+function rankPending(r) {
+	var m = r && r.last_match;
+	return !!(m && !(r.badge > 0) && m.player_rank_final_flat_progress == null && m.player_rank_initial_flat_progress == null && m.player_rank_desired_progress_change == null);
+}
+function rankFix(list) {
+	return Promise.all((list || []).map(function (r) {
+		if (!rankPending(r)) return r;
+		var e = storedBadge(r.account_id), t0 = r.last_match.start_time;
+		if (e && e[0] > 0) return Object.assign({}, r, { badge: e[0], pending: 1, keptOld: e[2] !== 0, keptStreak: e[3] || 0 });
+		return get("/v1/players/" + r.account_id + "/match-history", "rank").then(function (all) {
+			var b = null;
+			(all || []).forEach(function (m) {
+				if (m.match_mode == 4 && m.ranked_display_badge > 0 && m.start_time && (!b || m.start_time > b.start_time)) b = m;
+			});
+			if (!b) return r;
+			var old = b.start_time < DLRPage.seasonAt(Date.now() / 1000).start;
+			storeBadge(r.account_id, b.ranked_display_badge, old, 0);
+			return Object.assign({}, r, { badge: b.ranked_display_badge, pending: 1, keptOld: old, keptStreak: 0, last_match: { start_time: b.start_time } });
+		}, function () { return r; }).then(function (x) { return x || r; });
+	}));
+}
+
 // the job's list of accounts (param "accs", or another one)
 function accounts(job, param) {
 	return String(job.P.get(param || "accs") || "").split(",").filter(function (a) { return /^\d+$/.test(a); });
@@ -536,11 +570,12 @@ function accounts(job, param) {
 // looks the badges of accs up on deadlock-api, keeps them and sends those that differ from known; ends the job
 function freshRanks(job, accs, known) {
 	get("/v1/players/rank?account_ids=" + accs.join(","), "rank")
+		.then(rankFix)
 		.then(function (list) {
 			var fresh = {};
 			list.forEach(function (r) {
-				var badge = typeof r.badge === "number" ? r.badge : 0, old = oldSeason(r), streak = winStreak(r);
-				storeBadge(r.account_id, badge, old, streak);
+				var badge = typeof r.badge === "number" ? r.badge : 0, old = r.pending ? r.keptOld : oldSeason(r), streak = r.pending ? r.keptStreak : winStreak(r);
+				r.pending || storeBadge(r.account_id, badge, old, streak);
 				badge = badgeFor(job, badge, old, streak);
 				if (known[r.account_id] !== badge) fresh[r.account_id] = badge;
 			});
@@ -576,7 +611,17 @@ var jobs = {
 		if (!saved.t && !saved.p && !saved.g) job.send({ k: "hi" }, 0);
 		// rank progress: badge and rank points after the latest ranked match
 		var progress = get("/v1/players/" + acc + "/rank").then(function (r) {
+			return r && rankPending(r) ? rankFix([Object.assign({ account_id: Number(acc) }, r)]).then(function (l) { return l[0]; }) : r;
+		}).then(function (r) {
 			if (!r || typeof r.badge !== "number") return;
+			// (a /rank answer without the newest match's rank data: the kept reading stays, else the last known badge)
+			if (r.pending) {
+				if (saved.g && saved.g[0] === r.badge) return;
+				saved.g = [r.badge, null, null, null, r.keptOld ? 1 : 0, r.last_match && r.last_match.start_time ? DLRPage.seasonAt(r.last_match.start_time).n : 0, r.keptOld ? 0 : r.keptStreak];
+				store(acc, saved);
+				give({ k: "g", d: saved.g });
+				return;
+			}
 			var fp = r.last_match && typeof r.last_match.player_rank_final_flat_progress === "number" ? r.last_match.player_rank_final_flat_progress : null;
 			// [badge, rank points, points into the subrank, points the subrank takes (both in the season of the
 			// latest ranked match; null for Eternus), 1 if that match is from an earlier season, its season number]
@@ -909,7 +954,7 @@ var jobs = {
 		});
 		// (build 136: and two checked objects: rk, the last Ranked page reading, and hr, account -> when the All matches
 		// list was last read to its end. Before, both were dropped here)
-		["rk", "hr"].forEach(function (k) { var o = cfgObj(k, c[k]); if (o) kept[k] = o; });
+		["rk", "hr", "pg"].forEach(function (k) { var o = cfgObj(k, c[k]); if (o) kept[k] = o; });
 		try { localStorage.setItem(CFG_KEY, JSON.stringify({ at: Date.now(), c: kept })); } catch (x) { }
 		job.send({ k: "cfg", d: kept, clr: storedClr() }, 1);
 	},
