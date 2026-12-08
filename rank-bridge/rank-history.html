@@ -4,7 +4,7 @@ html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background:
 svg { display: block; }
 </style>
 <body>
-<script src="shared.js?v=7c118cc7be"></script>
+<script src="shared.js?v=7ddaeaa6dd"></script>
 <script src="pvdata.js?v=6e15c97f6d"></script>
 <script>
 // Rank history chart of the profile page: rank-history.html#acc=<account>&p=<title prefix>&q=<request id>
@@ -206,7 +206,8 @@ function start() {
 		var redraw = function () { if (mine === token) draw(series, now, names, pointsWord, finWord); };
 		redraw();
 		window.onresize = redraw;
-		DLRPage.tell(P, "ready", { ss: have, s: shown, n: series.length });
+		// (build 144: pa = each point's points into its subrank, "pts/need" or "", newest 200: the mod's hover shows them)
+		DLRPage.tell(P, "ready", { ss: have, s: shown, n: series.length, pa: series.slice(-200).map(function (p) { return p[4] ? p[4][0] + "/" + p[4][1] : ""; }) });
 	}, function () {
 		if (mine === token) DLRPage.tell(P, "error");
 	});

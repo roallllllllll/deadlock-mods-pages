@@ -291,7 +291,7 @@ var DLRPage = (function () {
 	// points, and its scale can differ): backwards from the points of its newest match (now's, for the newest
 	// season's, when the badges agree; else guessed with guessLast, unless noGuess) with the matches' gains; where
 	// that leaves the badge a match reported, the line takes up the badge's range again (a match missing from the
-	// history). Without points the line sits mid-subrank. Returns [[time, value, badge, season number], ...].
+	// history). Without points the line sits mid-subrank. Returns [[time, value, badge, season number, [points, need] or null], ...].
 	function curve(points, last, noGuess) {
 		var out = [], n = points.length, end = n - 1;
 		while (end >= 0) {
@@ -303,17 +303,19 @@ var DLRPage = (function () {
 			for (var i = end; i >= begin; i--) {
 				var b = points[i][1], ts = split(b);
 				if (!ts) { fp = null; continue; }
-				var base = (ts[0] - 1) * 6 + (ts[1] - 1), share = 0.5, r = range(b, season);
+				var base = (ts[0] - 1) * 6 + (ts[1] - 1), share = 0.5, r = range(b, season), pin = null;
 				if (r) {
 					if (fp !== null) {
 						fp = Math.min(r.start + r.need - 1, Math.max(r.start, fp));
 						share = (fp - r.start) / r.need;
+						pin = [fp - r.start, r.need];
 						fp -= points[i][2] || 0;
 					}
 				} else {
 					fp = null;
 				}
-				out.push([points[i][0], Math.round((base + share) * 1000) / 1000, b, season.n]);
+				// (build 144: [4] = [points into the subrank, its size] when known, else null: the hover shows them)
+				out.push([points[i][0], Math.round((base + share) * 1000) / 1000, b, season.n, pin]);
 			}
 			end = begin - 1;
 		}
