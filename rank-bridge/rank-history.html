@@ -14,7 +14,7 @@ svg { display: block; }
 //   &wide=1: the line up to the right edge, no "rank now" block on the right (the profile's showcase has its own)
 //   &col / &cw / &cl=<hex colours of the line, of wins, of losses>
 //   &df=us|dmy: how dates are written (the mod's Dates and times setting; us when left out)
-//   &own=<t.badge.points.delta_...>: the player's own ranked matches as the mod counted them (build 136); the ones
+//   &own=<t.badge.points.delta[.match id]_...>: the player's own ranked matches as the mod counted them (build 136); the ones
 //     newer than the chart's last match are added, and the last one sets where the line ends
 // One ranked season's history, one point per match; the line follows the rank points, not only the badges. The
 // title tells the game which seasons have matches (ss) and which one shows (s), for its season buttons.
@@ -31,7 +31,7 @@ function load(acc) {
 			k.d.forEach(function (m) {
 				if (m[M.mode] !== 4 || !(m[M.badge] > 0) || !m[M.t] || seen[m[M.id]]) return;
 				seen[m[M.id]] = 1;
-				out.push([m[M.t], m[M.badge], m[M.delta] || 0]);
+				out.push([m[M.t], m[M.badge], m[M.delta] || 0, m[M.id] || 0]);
 			});
 			if (out.length) return { points: out.sort(function (a, b) { return a[0] - b[0]; }), last: player && player.g };
 		}
@@ -50,7 +50,7 @@ function loadOld(acc, h, player) {
 		rows.forEach(function (r) {
 			if (!(r.rank > 0) || !r.start_time || seen[r.match_id]) return;
 			seen[r.match_id] = 1;
-			out.push([r.start_time, r.rank, 0]);
+			out.push([r.start_time, r.rank, 0, r.match_id || 0]);
 		});
 		if (!out.length) return Promise.reject("empty");
 		return { points: out.sort(function (a, b) { return a[0] - b[0]; }), exact: false };
@@ -60,7 +60,7 @@ function loadOld(acc, h, player) {
 			all.forEach(function (m) {
 				if (m.match_mode != 4 || !(m.ranked_display_badge > 0) || !m.start_time || seen[m.match_id]) return;
 				seen[m.match_id] = 1;
-				out.push([m.start_time, m.ranked_display_badge, typeof m.ranked_delta === "number" ? m.ranked_delta : 0]);
+				out.push([m.start_time, m.ranked_display_badge, typeof m.ranked_delta === "number" ? m.ranked_delta : 0, m.match_id || 0]);
 			});
 			return { points: out.sort(function (a, b) { return a[0] - b[0]; }), exact: true };
 		});
@@ -156,22 +156,22 @@ function draw(series, now, names, pointsWord, finWord) {
 function addOwn(d, own) {
 	var rows = String(own || "").split("_").map(function (x) {
 		var v = x.split(".").map(Number);
-		return v.length === 4 && v[0] > 0 && v[1] > 0 && v.every(function (n) { return isFinite(n); }) ? v : null;
+		return (v.length === 4 || v.length === 5) && v[0] > 0 && v[1] > 0 && v.every(function (n) { return isFinite(n); }) ? v : null;
 	}).filter(Boolean);
 	if (!rows.length || !d) return d;
-	// (build 141: a match deadlock-api has too takes the mod's badge and points: deadlock-api's points for a protected
+	// (build 141: a match deadlock-api has too (same match id, else start within 60 s) takes the mod's badge and points: deadlock-api's points for a protected
 	// loss can be missing (0), which put the matches before it a subrank part too low)
 	var pts = (d.points || []).slice(), ch = 0;
 	rows.forEach(function (v) {
 		for (var i = 0; i < pts.length; i++)
-			if (Math.abs(pts[i][0] - v[0]) <= 60) { pts[i] = [pts[i][0], v[1], v[3]]; ch = 1; return; }
-		pts.push([v[0], v[1], v[3]]);
+			if (v[4] && pts[i][3] ? pts[i][3] === v[4] : Math.abs(pts[i][0] - v[0]) <= 60) { pts[i] = [pts[i][0], v[1], v[3], pts[i][3] || v[4] || 0]; ch = 1; return; }
+		pts.push([v[0], v[1], v[3], v[4] || 0]);
 		ch = 1;
 	});
 	if (!ch) return d;
 	pts.sort(function (a, b) { return a[0] - b[0]; });
 	var e = rows[rows.length - 1];
-	if (pts[pts.length - 1][1] !== e[1] || Math.abs(pts[pts.length - 1][0] - e[0]) > 60) return { points: pts, last: d.last, now: d.now };
+	if (pts[pts.length - 1][1] !== e[1] || !(e[4] && pts[pts.length - 1][3] ? pts[pts.length - 1][3] === e[4] : Math.abs(pts[pts.length - 1][0] - e[0]) <= 60)) return { points: pts, last: d.last, now: d.now };
 	var r = DLRPage.range(e[1], DLRPage.seasonAt(e[0])), m = e[1] % 10 === 6 ? 1500 : 1000;
 	return { points: pts, last: r ? [e[1], r.start + Math.round(e[2] * r.need / m)] : null, now: null };
 }
