@@ -1137,7 +1137,7 @@ var DLRPV = (function () {
 	// k, d, a] (side "with") , b: [name, games, wins]
 	// best duo }
 	function mates(acc, side, season) {
-		var key = "dlr_pv_mt9_" + acc + "_" + side + "_" + season;
+		var key = "dlr_pv_mt10_" + acc + "_" + side + "_" + season;
 		return cached(key, 15 * MIN, function () { return loadMates(acc, side, season); }).then(function (d) {
 			// (names missing: the next look asks again rather than keep account numbers for a quarter of an hour)
 			if (d && d.miss) try { localStorage.setItem(key, JSON.stringify({ d: d, at: Date.now() - 14 * MIN })); } catch (x) { }
@@ -1239,47 +1239,88 @@ var DLRPV = (function () {
 					// of each have them: s[10], s[11])
 					s.push(pk[0], pk[1], pk[2], sk[0], sk[1], sk[2], pk[3], sk[3]);
 					out.s = s;
-					// Duo Score: win lift (the win % together with DUO_PRIOR games at my usual party win % added, so a few lucky
-					// games don't win it, minus my usual party win %) + KDA lift (1 point per 10% my KDA with them beats my usual
-					// party KDA), among those with DUO_MIN games together or more. "Usual" is my party games (with anyone in
-					// this list); under DUO_BASE_MIN of them, all my games
-					var DUO_PRIOR = 30, DUO_MIN = 5, DUO_BASE_MIN = 10;
-					// (build 149: the baseline leaves this mate's own games out: with one main duo partner, "my party games"
-					// were mostly theirs, so their score drifted to 0 however well we did together. own[acc] = [games, wins,
-					// k, d, a] of my counted party games (this season) with them; KDA from deadlock-api rows only)
-					var own = {};
+					// Duo Score (build 149, user's brief: "who do I play best with"), in win-% points: +6 = about 6% more wins
+					// with them than expected. Win part + play part, both scaled down for few games; recent games count more.
+					// - weight of a game: halves every DUO_HALF days (who you play well with now)
+					// - win part: weighted win % together minus my usual win % in my OTHER party games (a party at all changes
+					//   the win rate), that leaned toward all my party games when there are few others (DUO_BASE games) ->
+					//   × n / (n + P); P (10-60) from how much my duos' results spread beyond luck (empirical Bayes), else 30
+					// - play part: each game's K+A / min, deaths / min, souls / min against my usual numbers on that hero FOR
+					//   THAT RESULT (winners farm more; without this it counts the wins again), averaged in log ratios ->
+					//   × n / (n + 10) -> × how much my play moves my results (slope of win on play over my games, 0.2-0.8)
+					// - x[15] score, x[18] = [win part, play part, games, weighted games] for the hover; dimmed under 10
+					var DUO_MIN = 5, DUO_BASE = 20, DUO_HALF = 180, DUO_KPAD = 10, nowS = Date.now() / 1000;
+					function wOf(m) { return Math.pow(0.5, Math.max(0, nowS - m[M.t]) / 86400 / DUO_HALF); }
+					function inR(m) { return counted(m) && !(r0 && (m[M.t] < r0[0] || (r0[1] && m[M.t] >= r0[1]))); }
+					var games = mh.filter(inR);
+					// my usual play per hero and result: rates per minute over my games with stats
+					function rates(ms) {
+						var t = [0, 0, 0, 0];
+						ms.forEach(function (m) { t[0] += (m[M.k] || 0) + (m[M.a] || 0); t[1] += m[M.d] || 0; t[2] += m[M.nw] || 0; t[3] += m[M.dur] / 60; });
+						return t[3] > 0 ? [t[0] / t[3], t[1] / t[3], t[2] / t[3], ms.length] : null;
+					}
+					var st = games.filter(function (m) { return !m[M.nat] && m[M.dur] > 60; });
+					var gAll = rates(st), gRes = [rates(st.filter(function (m) { return !m[M.win]; })), rates(st.filter(function (m) { return m[M.win]; }))];
+					var byHero = {};
+					st.forEach(function (m) { (byHero[m[M.hero]] = byHero[m[M.hero]] || []).push(m); });
+					Object.keys(byHero).forEach(function (h) { byHero[h] = rates(byHero[h]); });
+					// play of one game: 0 = my usual for that hero and result; +0.1 = about 10% better
+					function playOf(m) {
+						if (m[M.nat] || !(m[M.dur] > 60) || !gAll) return null;
+						var hr = byHero[m[M.hero]], gr = gRes[m[M.win] ? 1 : 0] || gAll;
+						var base = hr && hr[3] >= 3 ? hr : gAll;
+						// (the hero's usual, moved by how my numbers change in a win or a loss overall)
+						var ex = [0, 1, 2].map(function (i) { return base[i] * (gAll[i] > 0 ? gr[i] / gAll[i] : 1); });
+						var mn = m[M.dur] / 60, ka = ((m[M.k] || 0) + (m[M.a] || 0)) / mn, de = (m[M.d] || 0) / mn, so = (m[M.nw] || 0) / mn;
+						return (Math.log((ka + 0.1) / (ex[0] + 0.1)) - Math.log((de + 0.05) / (ex[1] + 0.05)) + Math.log((so + 50) / (ex[2] + 50))) / 3;
+					}
+					// how much my play moves my results: slope of win on raw play (not result-adjusted) over my games
+					var slope = 0.5;
+					(function () {
+						var xs = [];
+						st.forEach(function (m) {
+							var hr = byHero[m[M.hero]], base = hr && hr[3] >= 3 ? hr : gAll, mn = m[M.dur] / 60;
+							var v = (Math.log((((m[M.k] || 0) + (m[M.a] || 0)) / mn + 0.1) / (base[0] + 0.1)) - Math.log(((m[M.d] || 0) / mn + 0.05) / (base[1] + 0.05)) + Math.log(((m[M.nw] || 0) / mn + 50) / (base[2] + 50))) / 3;
+							xs.push([v, m[M.win] ? 1 : 0]);
+						});
+						if (xs.length < 30) return;
+						var mx = 0, my = 0, c = 0, v = 0;
+						xs.forEach(function (z) { mx += z[0]; my += z[1]; }); mx /= xs.length; my /= xs.length;
+						xs.forEach(function (z) { c += (z[0] - mx) * (z[1] - my); v += (z[0] - mx) * (z[0] - mx); });
+						if (v > 0) slope = Math.max(0.2, Math.min(0.8, c / v));
+					})();
+					// my party games (weighted), and each mate's games with me
+					var inParty = {};
+					list.forEach(function (x) { x[3].forEach(function (id) { inParty[id] = 1; }); });
+					var P0 = [0, 0], A0 = [0, 0];
+					games.forEach(function (m) { var w = wOf(m); A0[0] += w; A0[1] += w * m[M.win]; if (inParty[m[M.id]]) { P0[0] += w; P0[1] += w * m[M.win]; } });
+					var mate = {};
 					list.forEach(function (x) {
-						var o = own[x[0]] = [0, 0, 0, 0, 0];
+						var o = mate[x[0]] = { n: 0, w: 0, c: 0, pn: 0, ps: 0 };
 						x[3].forEach(function (id) {
 							var m = byId[id];
-							if (!m || !counted(m) || (r0 && (m[M.t] < r0[0] || (r0[1] && m[M.t] >= r0[1])))) return;
-							o[0]++; o[1] += m[M.win];
-							if (!m[M.nat]) { o[2] += m[M.k] || 0; o[3] += m[M.d] || 0; o[4] += m[M.a] || 0; }
+							if (!m || !inR(m)) return;
+							var w = wOf(m), pl = playOf(m);
+							o.c++; o.n += w; o.w += w * m[M.win];
+							if (pl !== null) { o.pn += w; o.ps += w * pl; }
 						});
 					});
-					// my usual win % and KDA without this mate: party games without them (DUO_BASE_MIN or more), else all games
-					// without them
+					// my usual win % without this mate: other party games, leaned toward all my party games (else all games)
 					function baseOf(acc) {
-						var o = own[acc] || [0, 0, 0, 0, 0], pg = s[0] - o[0];
-						if (pg >= DUO_BASE_MIN) return [(s[1] - o[1]) / pg, (pk[0] - o[2] + pk[2] - o[4]) / Math.max(1, pk[1] - o[3])];
-						var ag = all[0] - o[0];
-						if (ag >= DUO_BASE_MIN) return [(all[1] - o[1]) / ag, (all[2] - o[2] + all[4] - o[4]) / Math.max(1, all[3] - o[3])];
-						// (build 149: almost all my games are with them (1 game without: its 100% win and KDA made a -39 score):
-						// nothing to compare with, so my overall numbers, them included: the score stays near 0)
-						return [all[0] ? all[1] / all[0] : 0.5, (all[2] + all[4]) / Math.max(1, all[3])];
+						var o = mate[acc] || { n: 0, w: 0 }, pAll = P0[0] > 0 ? P0[1] / P0[0] : A0[0] > 0 ? A0[1] / A0[0] : 0.5;
+						return (P0[1] - o.w + DUO_BASE * pAll) / Math.max(1e-9, P0[0] - o.n + DUO_BASE);
 					}
-					// (Win ± against the same baseline as Duo Score)
-					rows.forEach(function (x) { x[14] = x[2] ? Math.round(100 * (x[3] / x[2] - baseOf(x[0])[0])) : null; });
-					// (build 149: the padding is worked out from this player's mates (empirical Bayes): how much their win %
-					// together spreads beyond what luck alone gives at those game counts is the real duo effect (tau^2); the
-					// padding = luck per game ÷ tau^2 = b(1-b) / tau^2, kept within 10-60. Needs 3+ mates with DUO_MIN games;
-					// else 30. Little real spread -> more padding, scores stay modest; a duo that really stands out shows)
+					// (Win ± against the same baseline, plain: not scaled down)
+					rows.forEach(function (x) { var o = mate[x[0]]; x[14] = o && o.n > 0 ? Math.round(100 * (o.w / o.n - baseOf(x[0]))) : null; });
+					// padding P from the spread of my duos' results beyond luck
+					var DUO_PRIOR = 30;
 					(function () {
 						var ds = [];
 						rows.forEach(function (x) {
-							if (x[2] < DUO_MIN) return;
-							var b0 = baseOf(x[0])[0], d0 = x[3] / x[2] - b0;
-							ds.push([d0 * d0, b0 * (1 - b0), b0 * (1 - b0) / x[2]]);
+							var o = mate[x[0]];
+							if (!o || o.c < DUO_MIN || !(o.n > 0)) return;
+							var b0 = baseOf(x[0]), d0 = o.w / o.n - b0;
+							ds.push([d0 * d0, b0 * (1 - b0), b0 * (1 - b0) / o.n]);
 						});
 						if (ds.length < 3) return;
 						var tau = 0, luck = 0;
@@ -1288,14 +1329,13 @@ var DLRPV = (function () {
 						DUO_PRIOR = tau > 0 ? Math.max(10, Math.min(60, Math.round(luck / tau))) : 60;
 					})();
 					out.dp = DUO_PRIOR;
-					var scored = rows.filter(function (x) { return x[2] >= DUO_MIN; }).map(function (x) {
-						var B = baseOf(x[0]), base = B[0], kdaAll = B[1];
-						var lift = 100 * ((x[3] + DUO_PRIOR * base) / (x[2] + DUO_PRIOR) - base);
-						// (build 149: only games with K/D/A count (x[16]; a mate whose games are all game-only had KDA 0 -> -10),
-						// and the KDA lift is shrunk like the win lift: n / (n + DUO_PRIOR))
-						var kn = x[16] || 0;
-						var kl = kn > 0 && kdaAll > 0 ? 10 * (((x[8] + x[10]) / Math.max(1, x[9])) - kdaAll) / kdaAll * kn / (kn + DUO_PRIOR) : 0;
-						return [x, Math.round((lift + kl) * 10) / 10];
+					out.ds = Math.round(slope * 100) / 100;
+					var scored = rows.filter(function (x) { return mate[x[0]] && mate[x[0]].c >= DUO_MIN; }).map(function (x) {
+						var o = mate[x[0]], base = baseOf(x[0]);
+						var wp = o.n > 0 ? 100 * (o.w / o.n - base) * o.n / (o.n + DUO_PRIOR) : 0;
+						var pp = o.pn > 0 ? 100 * slope * (o.ps / o.pn) * o.pn / (o.pn + DUO_KPAD) : 0;
+						x[18] = [Math.round(wp * 10) / 10, Math.round(pp * 10) / 10, o.c, Math.round(o.n * 10) / 10];
+						return [x, Math.round((wp + pp) * 10) / 10];
 					}).sort(function (a, b) { return b[1] - a[1] || b[0][2] - a[0][2]; });
 					// (each row's score at [15]: null under DUO_MIN games)
 					rows.forEach(function (x) { x[15] = null; });
