@@ -441,16 +441,28 @@ function friendGroups(profiles, sides, extra) {
 
 // build 119: who a player was in a party with at least PH_MIN times (deadlock-api's same_party flag, as the Teammates
 // tab), kept PH_KEEP_MS per player. Resolves to a list of accounts ([] when deadlock-api has no party data for them)
-var PH_PREFIX = "dlr_ph_", PH_KEEP_MS = 6 * 3600 * 1000, PH_MIN = 2, PH_AT_ONCE = 3;
+// build 135: deadlock-api's party flag is missing for some accounts (same_party=true answers []), as the Teammates tab
+// already knew (pvdata.js loadMates): then the plain same-team list, keeping mates met at least PH_FALLBACK times (the
+// Teammates tab's rule; a stranger lands on your team that often only by queueing with you). New key prefix: the 1.34
+// lists kept [] for those accounts for 6 h
+var PH_PREFIX = "dlr_ph2_", PH_KEEP_MS = 6 * 3600 * 1000, PH_MIN = 2, PH_AT_ONCE = 3, PH_FALLBACK = 5;
 function partyMates(a) {
 	try {
 		var c = JSON.parse(localStorage.getItem(PH_PREFIX + a) || "null");
 		if (c && Date.now() - c.at < PH_KEEP_MS && Array.isArray(c.m)) return Promise.resolve(c.m);
 	} catch (x) { }
-	return get("/v1/players/" + a + "/mate-stats?same_party=true&min_matches_played=" + PH_MIN, "ph").then(function (list) {
-		var m = (list || []).filter(function (x) { return x && x.matches_played >= PH_MIN; }).map(function (x) { return String(x.mate_id); });
+	function keep(m) {
 		try { localStorage.setItem(PH_PREFIX + a, JSON.stringify({ at: Date.now(), m: m })); } catch (x) { }
 		return m;
+	}
+	function ids(list, min) {
+		return (list || []).filter(function (x) { return x && x.matches_played >= min; }).map(function (x) { return String(x.mate_id); });
+	}
+	return get("/v1/players/" + a + "/mate-stats?same_party=true&min_matches_played=" + PH_MIN, "ph").then(function (list) {
+		if ((list || []).length) return keep(ids(list, PH_MIN));
+		return get("/v1/players/" + a + "/mate-stats?min_matches_played=" + PH_FALLBACK, "ph").then(function (all) {
+			return keep(ids(all, PH_FALLBACK));
+		});
 	});
 }
 // the party history pairs of a line-up: [[a, b], ...] for players on the same side; asks PH_AT_ONCE at a time.
