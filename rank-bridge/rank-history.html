@@ -14,6 +14,8 @@ svg { display: block; }
 //   &wide=1: the line up to the right edge, no "rank now" block on the right (the profile's showcase has its own)
 //   &col / &cw / &cl=<hex colours of the line, of wins, of losses>
 //   &df=us|dmy: how dates are written (the mod's Dates and times setting; us when left out)
+//   &own=<t.badge.points.delta_...>: the player's own ranked matches as the mod counted them (build 136); the ones
+//     newer than the chart's last match are added, and the last one sets where the line ends
 // One ranked season's history, one point per match; the line follows the rank points, not only the badges. The
 // title tells the game which seasons have matches (ss) and which one shows (s), for its season buttons.
 var token = 0, WIDE = false;
@@ -150,6 +152,21 @@ function draw(series, now, names, pointsWord, finWord) {
 	document.body.innerHTML = s.join("");
 }
 
+// build 136: the mod's own count of your newest ranked matches (&own=): deadlock-api has them minutes or hours later
+function addOwn(d, own) {
+	var rows = String(own || "").split("_").map(function (x) {
+		var v = x.split(".").map(Number);
+		return v.length === 4 && v[0] > 0 && v[1] > 0 && v.every(function (n) { return isFinite(n); }) ? v : null;
+	}).filter(Boolean);
+	if (!rows.length || !d) return d;
+	var pts = (d.points || []).slice(), lastT = pts.length ? pts[pts.length - 1][0] : 0, add = rows.filter(function (v) { return v[0] > lastT + 60; });
+	if (!add.length) return d;
+	add.forEach(function (v) { pts.push([v[0], v[1], v[3]]); });
+	var e = add[add.length - 1], r = DLRPage.range(e[1], DLRPage.seasonAt(e[0]));
+	var m = e[1] % 10 === 6 ? 1500 : 1000;
+	return { points: pts, last: r ? [e[1], r.start + Math.round(e[2] * r.need / m)] : null, now: null };
+}
+
 function start() {
 	var P = DLRPage.params(), acc = P.get("acc") || "", mine = ++token, want = Number(P.get("s")) || 0;
 	var names = String(P.get("n") || "Obscurus,Initiate,Seeker,Acolyte,Sentinel,Mystic,Ritualist,Emissary,Oracle,Phantom,Ascendant,Eternus").split(",");
@@ -162,7 +179,8 @@ function start() {
 	if (!/^\d+$/.test(acc)) return DLRPage.tell(P, "error");
 	Promise.all([load(acc), DLRPage.loadSeasons()]).then(function (r) {
 		if (mine !== token) return;
-		var d = r[0], all = DLRPage.curve(d.points || [], d.last, !d.last && !(d.points || []).some(function (p) { return p[2]; }));
+		var d = addOwn(r[0], P.get("own"));
+		var all = DLRPage.curve(d.points || [], d.last, !d.last && !(d.points || []).some(function (p) { return p[2]; }));
 		var have = [];
 		all.forEach(function (p) { if (have.indexOf(p[3]) < 0) have.push(p[3]); });
 		if (!all.length) return DLRPage.tell(P, "empty", { ss: [], s: 0 });

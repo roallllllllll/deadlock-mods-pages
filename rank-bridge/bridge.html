@@ -376,6 +376,30 @@ function leaderboardPlace(acc) {
 // ---------- settings ----------
 var CFG_KEY = "dlr_cfg";
 
+function cfgObj(k, v) {
+	// build 136: two kept objects besides the switches: rk, the last Ranked page reading (dlr_guard.js / dlr_postgame.js,
+	// kept by dlr_pv.js rkKeep), and hr, account -> when the All matches list was last read to its end (dlr_history.js).
+	// 1.35 sent rk but this filter (and the bridge's) dropped it, so it never outlived the game
+	if (!v || "object" != typeof v) return null;
+	var o = {}, n = 0;
+	if ("rk" === k) {
+		if ("string" != typeof v.l || !v.l || v.l.length > 40 || !(v.m > 0)) return null;
+		["c", "m", "w", "sh", "t", "b"].forEach(function (f) {
+			"number" == typeof v[f] && isFinite(v[f]) && (o[f] = v[f]);
+		});
+		["l", "s", "x"].forEach(function (f) {
+			"string" == typeof v[f] && v[f].length <= 80 && (o[f] = v[f]);
+		});
+		return o;
+	}
+	if ("hr" === k) {
+		for (var a in v)
+			Object.prototype.hasOwnProperty.call(v, a) && /^\d{1,12}$/.test(a) && v[a] > 0 && n < 20 && ((o[a] = Math.floor(v[a])), n++);
+		return n ? o : null;
+	}
+	return null;
+}
+
 function storedCfg() {
 	try {
 		var e = JSON.parse(localStorage.getItem(CFG_KEY) || "null");
@@ -883,6 +907,9 @@ var jobs = {
 		Object.keys(c).forEach(function (k) {
 			if (/^[a-z]{1,16}$/.test(k) && (typeof c[k] === "boolean" || (typeof c[k] === "string" && /^[a-z0-9]{1,12}$/.test(c[k])))) kept[k] = c[k];
 		});
+		// (build 136: and two checked objects: rk, the last Ranked page reading, and hr, account -> when the All matches
+		// list was last read to its end. Before, both were dropped here)
+		["rk", "hr"].forEach(function (k) { var o = cfgObj(k, c[k]); if (o) kept[k] = o; });
 		try { localStorage.setItem(CFG_KEY, JSON.stringify({ at: Date.now(), c: kept })); } catch (x) { }
 		job.send({ k: "cfg", d: kept, clr: storedClr() }, 1);
 	},
