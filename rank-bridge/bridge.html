@@ -679,7 +679,8 @@ var jobs = {
 		var heroes = get("/v1/players/hero-stats?account_ids=" + acc + "&game_mode=normal").then(function (list) {
 			// games / wins on each hero (the hover card shows the ones of the hero he has in a match)
 			var hs = {};
-			list.forEach(function (h) { if (h.hero_id && h.matches_played > 0) hs[h.hero_id] = [h.matches_played, h.wins || 0]; });
+			// (build 150: and kills / deaths / assists, for the card's KDA on profiles never opened)
+			list.forEach(function (h) { if (h.hero_id && h.matches_played > 0) hs[h.hero_id] = [h.matches_played, h.wins || 0, h.kills || 0, h.deaths || 0, h.assists || 0]; });
 			if (list.length) {
 				saved.hs = hs;
 				store(acc, saved);
