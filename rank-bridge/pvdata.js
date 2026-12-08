@@ -1137,7 +1137,7 @@ var DLRPV = (function () {
 	// k, d, a] (side "with") , b: [name, games, wins]
 	// best duo }
 	function mates(acc, side, season) {
-		var key = "dlr_pv_mt10_" + acc + "_" + side + "_" + season;
+		var key = "dlr_pv_mt11_" + acc + "_" + side + "_" + season;
 		return cached(key, 15 * MIN, function () { return loadMates(acc, side, season); }).then(function (d) {
 			// (names missing: the next look asks again rather than keep account numbers for a quarter of an hour)
 			if (d && d.miss) try { localStorage.setItem(key, JSON.stringify({ d: d, at: Date.now() - 14 * MIN })); } catch (x) { }
@@ -1241,7 +1241,6 @@ var DLRPV = (function () {
 					out.s = s;
 					// Duo Score (build 149, user's brief: "who do I play best with"), in win-% points: +6 = about 6% more wins
 					// with them than expected. Win part + play part, both scaled down for few games; recent games count more.
-					// - weight of a game: halves every DUO_HALF days (who you play well with now)
 					// - win part: weighted win % together minus my usual win % in my OTHER party games (a party at all changes
 					//   the win rate), that leaned toward all my party games when there are few others (DUO_BASE games) ->
 					//   × n / (n + P); P (10-60) from how much my duos' results spread beyond luck (empirical Bayes), else 30
@@ -1250,7 +1249,7 @@ var DLRPV = (function () {
 					//   × n / (n + 10) -> × how much my play moves my results (slope of win on play over my games, 0.2-0.8)
 					// - x[15] score, x[18] = [win part, play part, games, weighted games] for the hover; dimmed under 10
 					var DUO_MIN = 5, DUO_BASE = 20, DUO_HALF = 180, DUO_KPAD = 10, nowS = Date.now() / 1000;
-					function wOf(m) { return Math.pow(0.5, Math.max(0, nowS - m[M.t]) / 86400 / DUO_HALF); }
+					function wOf(m) { return 1; } // (every game counts the same: user 2026-12-08, recency weighting taken out)
 					function inR(m) { return counted(m) && !(r0 && (m[M.t] < r0[0] || (r0[1] && m[M.t] >= r0[1]))); }
 					var games = mh.filter(inR);
 					// my usual play per hero and result: rates per minute over my games with stats
