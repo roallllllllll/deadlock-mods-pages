@@ -399,6 +399,38 @@ function cfgObj(k, v) {
 	}
 	// build 138: pg, match id -> [points, unix s, kind: 0 taken, 1 the post-game screen's (wanted), 2 protected] (build 139) (dlr_postgame.js), at most 20: the
 	// session's dlr_pgr alone was gone after a restart
+	if ("vp" === k) {
+		// build 150: vp, account -> [games, wins, kills, deaths (estimated), assists, unix s, {hero id: [games, wins, k, d, a]}]:
+		// the game's own profile numbers of every profile opened (dlr_pv keepVan), for the hover card on any screen. Newest 30
+		// accounts, 20 heroes each (same code in dlr_common.js and bridge.html)
+		var ks = Object.keys(v).filter(function (x) {
+		  return /^[0-9]{1,12}$/.test(x) && Array.isArray(v[x]);
+		});
+		ks.sort(function (x, y) {
+		  return (Number(v[y][5]) || 0) - (Number(v[x][5]) || 0);
+		});
+		ks.slice(0, 30).forEach(function (x) {
+		  var e = v[x], r = [], ok = !0;
+		  for (var i = 0; i < 6; i++) {
+		    var q = Number(e[i]);
+		    (!isFinite(q) || q < 0) && (ok = !1), r.push(Math.round(q));
+		  }
+		  if (!ok || !(r[0] > 0) || r[1] > r[0]) return;
+		  var hs = {}, hn = 0, h0 = e[6] && "object" == typeof e[6] ? e[6] : {};
+		  Object.keys(h0).forEach(function (hid) {
+		    var z = h0[hid], zz = [];
+		    if (hn >= 20 || !/^[0-9]{1,4}$/.test(hid) || !Array.isArray(z) || z.length < 5) return;
+		    for (var j = 0; j < 5; j++) {
+		      var u = Number(z[j]);
+		      if (!isFinite(u) || u < 0) return;
+		      zz.push(Math.round(u));
+		    }
+		    (hs[hid] = zz), hn++;
+		  });
+		  r.push(hs), (o[x] = r), n++;
+		});
+		return n ? o : null;
+	}
 	if ("pg" === k) {
 		for (var b in v)
 			Object.prototype.hasOwnProperty.call(v, b) && /^\d{1,12}$/.test(b) && Array.isArray(v[b]) && "number" == typeof v[b][0] && isFinite(v[b][0]) && Math.abs(v[b][0]) < 1e4 && n < 60 &&
@@ -961,7 +993,7 @@ var jobs = {
 		});
 		// (build 136: and two checked objects: rk, the last Ranked page reading, and hr, account -> when the All matches
 		// list was last read to its end. Before, both were dropped here)
-		["rk", "hr", "pg"].forEach(function (k) { var o = cfgObj(k, c[k]); if (o) kept[k] = o; });
+		["rk", "hr", "pg", "vp"].forEach(function (k) { var o = cfgObj(k, c[k]); if (o) kept[k] = o; });
 		try { localStorage.setItem(CFG_KEY, JSON.stringify({ at: Date.now(), c: kept })); } catch (x) { }
 		job.send({ k: "cfg", d: kept, clr: storedClr() }, 1);
 	},
