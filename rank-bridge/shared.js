@@ -260,6 +260,16 @@ var DLRPage = (function () {
 		return { start: start, need: xp[ts[1] - 1] };
 	}
 
+	// build 147: the badge whose subrank holds rank points fp in a season, or 0
+	function badgeAt(fp, season) {
+		for (var t = 1; t < MAX_TIER; t++)
+			for (var k = 1; k <= 6; k++) {
+				var r = range(t * 10 + k, season);
+				if (r && fp >= r.start && fp < r.start + r.need) return t * 10 + k;
+			}
+		return 0;
+	}
+
 	// { pts, need } inside the badge's subrank, or null (no rank, Eternus, points outside the badge). t: when the
 	// points were reached (unix s; picks the season), now by default.
 	function progress(badge, fp, t) {
@@ -302,6 +312,14 @@ var DLRPage = (function () {
 			else if (!noGuess) fp = guessLast(points, begin, end, season);
 			for (var i = end; i >= begin; i--) {
 				var b = points[i][1], ts = split(b);
+				// (build 147: a match with points but no badge (deadlock-api left it out; the mod kept its points): the
+				// badge whose range holds the line's points there; without points to go on it's skipped, the line goes on)
+				if (!ts && !b) {
+					if (fp === null) continue;
+					b = badgeAt(fp, season);
+					ts = split(b);
+					if (!ts) continue;
+				}
 				if (!ts) { fp = null; continue; }
 				var base = (ts[0] - 1) * 6 + (ts[1] - 1), share = 0.5, r = range(b, season), pin = null;
 				if (r) {

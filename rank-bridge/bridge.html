@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=7ddaeaa6dd"></script><script src="playstyle.js?v=35b1800f2a"></script><script src="pvdata.js?v=993562220a"></script><script>
+<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=1b045cb0ab"></script><script src="playstyle.js?v=35b1800f2a"></script><script src="pvdata.js?v=13436c29f2"></script><script>
 // Bridge page of the Deadlock rank mod, opened by the game in a hidden HTML panel (the game's HTML panels only open
 // http(s) pages, so it is hosted on GitHub Pages):
 //   bridge.html#job=<profile|ranks|allbadges|party>&p=<title prefix>&q=<request id>&acc=<account>|accs=<accounts>|f=..&e=..
@@ -401,7 +401,7 @@ function cfgObj(k, v) {
 	// session's dlr_pgr alone was gone after a restart
 	if ("pg" === k) {
 		for (var b in v)
-			Object.prototype.hasOwnProperty.call(v, b) && /^\d{1,12}$/.test(b) && Array.isArray(v[b]) && "number" == typeof v[b][0] && isFinite(v[b][0]) && Math.abs(v[b][0]) < 1e4 && n < 20 &&
+			Object.prototype.hasOwnProperty.call(v, b) && /^\d{1,12}$/.test(b) && Array.isArray(v[b]) && "number" == typeof v[b][0] && isFinite(v[b][0]) && Math.abs(v[b][0]) < 1e4 && n < 60 &&
 				((o[b] = [Math.round(v[b][0]), Math.floor(Number(v[b][1]) || 0), [0, 1, 2].indexOf(v[b][2]) > 0 ? v[b][2] : 0]), n++);
 		return n ? o : null;
 	}

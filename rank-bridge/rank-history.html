@@ -4,8 +4,8 @@ html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background:
 svg { display: block; }
 </style>
 <body>
-<script src="shared.js?v=7ddaeaa6dd"></script>
-<script src="pvdata.js?v=993562220a"></script>
+<script src="shared.js?v=1b045cb0ab"></script>
+<script src="pvdata.js?v=13436c29f2"></script>
 <script>
 // Rank history chart of the profile page: rank-history.html#acc=<account>&p=<title prefix>&q=<request id>
 //   &n=<the 12 tier names, in the game's language>&pl=<"points" in the game's language>
@@ -27,11 +27,15 @@ function load(acc) {
 	var kept = typeof DLRPV !== "undefined" && DLRPV.readKept ? DLRPV.readKept(acc).catch(function () { return null; }) : Promise.resolve(null);
 	return kept.then(function (k) {
 		if (k && k.d && k.d.length) {
-			var M = DLRPV.M, seen = {}, out = [];
+			var M = DLRPV.M, seen = {}, out = [], F = DLRPV.rankedFix ? DLRPV.rankedFix(acc, k.d) : null;
 			k.d.forEach(function (m) {
-				if (m[M.mode] !== 4 || !(m[M.badge] > 0) || !m[M.t] || seen[m[M.id]]) return;
+				// (build 147: placements left out, kept points fill matches deadlock-api has none for (badge worked out by
+				// the curve), as the bridge's season numbers and hover rows do: one point per hover row)
+				if (m[M.mode] !== 4 || !m[M.t] || seen[m[M.id]] || (F && DLRPV.isPlace(F, m))) return;
+				var dl = F ? DLRPV.deltaOf(F, m) : m[M.delta];
+				if (!(m[M.badge] > 0) && (dl === null || dl === undefined)) return;
 				seen[m[M.id]] = 1;
-				out.push([m[M.t], m[M.badge], m[M.delta] || 0, m[M.id] || 0]);
+				out.push([m[M.t], m[M.badge] > 0 ? m[M.badge] : 0, dl || 0, m[M.id] || 0]);
 			});
 			if (out.length) return { points: out.sort(function (a, b) { return a[0] - b[0]; }), last: player && player.g };
 		}

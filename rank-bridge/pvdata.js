@@ -1281,13 +1281,42 @@ var DLRPV = (function () {
 	// matches, p: [level after each match, oldest first] (level = (tier-1)*6 + subrank-1 + share of the subrank; at
 	// most RH_MAX of them, evenly picked, the last always kept), b: [first badge, last badge] }
 	var RH_MAX = 120;
+	// build 147: the ranked matches that count for a player's rank line and season numbers. A season with deadlock-api
+	// placement flags: its first 8 ranked matches are placements (no rank yet): left out. Your own account (the
+	// settings' me): a match deadlock-api has no points for takes the points the mod kept (settings pg: the game's
+	// Ranked page list / post-game screen), so it's on the line and counted; its badge may be 0 (the chart works it
+	// out from the line). -> { place: {id or "t"+start: 1}, pts: {id: points} }
+	function rankedFix(acc, d) {
+		var place = {}, pts = {}, by = {};
+		d.forEach(function (m) {
+			if (m[M.mode] !== 4 || !m[M.t]) return;
+			var sn = DLRPage.seasonAt(m[M.t]).n;
+			(by[sn] = by[sn] || []).push(m);
+		});
+		Object.keys(by).forEach(function (sn) {
+			var ms = by[sn];
+			if (!ms.some(function (m) { return m[M.cal]; })) return;
+			ms.slice().sort(function (x, y) { return x[M.t] - y[M.t]; }).slice(0, 8).forEach(function (m) { place[m[M.id] > 0 ? m[M.id] : "t" + m[M.t]] = 1; });
+		});
+		try {
+			var c = (JSON.parse(localStorage.getItem("dlr_cfg") || "null") || {}).c || {};
+			if (String(c.me || "") === String(acc) && c.pg) Object.keys(c.pg).forEach(function (id) { if (c.pg[id] && c.pg[id][2] !== 1) pts[id] = c.pg[id][0]; });
+		} catch (x) { }
+		return { place: place, pts: pts };
+	}
+	function isPlace(F, m) { return !!F.place[m[M.id] > 0 ? m[M.id] : "t" + m[M.t]]; }
+	function deltaOf(F, m) { return typeof m[M.delta] === "number" ? m[M.delta] : typeof F.pts[m[M.id]] === "number" ? F.pts[m[M.id]] : null; }
+
 	function rankHistory(acc, season) {
 		return Promise.all([history(acc, false), DLRPage.loadSeasons()]).then(function (r) {
-			var pts = [], seen = {};
+			var pts = [], seen = {}, F = rankedFix(acc, r[0].d);
 			r[0].d.forEach(function (m) {
-				if (m[M.mode] !== 4 || !(m[M.badge] > 0) || !m[M.t] || seen[m[M.id]]) return;
+				// (build 147: no placements; a match with kept points but no badge too: the chart works its badge out)
+				if (m[M.mode] !== 4 || !m[M.t] || seen[m[M.id]] || isPlace(F, m)) return;
+				var dl = deltaOf(F, m);
+				if (!(m[M.badge] > 0) && dl === null) return;
 				seen[m[M.id]] = 1;
-				pts.push([m[M.t], m[M.badge], m[M.delta] || 0]);
+				pts.push([m[M.t], m[M.badge] > 0 ? m[M.badge] : 0, dl || 0]);
 			});
 			pts.sort(function (x, y) { return x[0] - y[0]; });
 			var kept = typeof stored === "function" ? stored(acc) : null, g = kept && kept.g;
@@ -1300,14 +1329,16 @@ var DLRPV = (function () {
 			// the season's ranked numbers: [games, wins, kills, deaths, assists, rank points won in all, longest win streak,
 			// rank points of the best match, longest loss streak, the streak now (+wins / -losses in a row)]
 			var st = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], run = 0, lost = 0;
-			r[0].d.filter(function (m) { return m[M.mode] === 4 && m[M.t] && DLRPage.seasonAt(m[M.t]).n === cur; })
+			// (build 147: placements left out: the season's games are the rated ones; kept points fill missing ones)
+			r[0].d.filter(function (m) { return m[M.mode] === 4 && m[M.t] && DLRPage.seasonAt(m[M.t]).n === cur && !isPlace(F, m); })
 				.sort(function (x, y) { return x[M.t] - y[M.t]; }).forEach(function (m) {
 					st[0]++;
 					if (m[M.win]) { st[1]++; run++; lost = 0; if (run > st[6]) st[6] = run; } else { lost++; run = 0; if (lost > st[8]) st[8] = lost; }
 					st[9] = run ? run : -lost;
 					st[2] += m[M.k] || 0; st[3] += m[M.d] || 0; st[4] += m[M.a] || 0;
-					st[5] += m[M.delta] || 0;
-					if ((m[M.delta] || 0) > st[7]) st[7] = m[M.delta];
+					var dl = deltaOf(F, m) || 0;
+					st[5] += dl;
+					if (dl > st[7]) st[7] = dl;
 				});
 			// the chart's points (one per ranked match of the season, oldest first, as rank-history.html draws them) with
 			// their matches: [match id, hero, win, rank points, k, d, a, badge after, placement, demotion protection used,
@@ -1316,7 +1347,7 @@ var DLRPV = (function () {
 			r[0].d.forEach(function (m) { if (m[M.mode] === 4 && m[M.t]) byT[m[M.t]] = m; });
 			var hm = mine.map(function (x) {
 				var m = byT[x[0]];
-				return m ? [m[M.id], m[M.hero], m[M.win], m[M.delta], m[M.k], m[M.d], m[M.a], x[2], m[M.cal], m[M.prot], m[M.nw], x[0]] :
+				return m ? [m[M.id], m[M.hero], m[M.win], deltaOf(F, m), m[M.k], m[M.d], m[M.a], x[2], m[M.cal], m[M.prot], m[M.nw], x[0]] :
 					[0, 0, -1, null, 0, 0, 0, x[2], 0, 0, 0, x[0]];
 			});
 			var sl = DLRPage.seasons(), t0 = 0, t1 = 0;
@@ -1326,7 +1357,7 @@ var DLRPV = (function () {
 		});
 	}
 
-	return { M: M, history: history, rankHistory: rankHistory, matches: matches, streaks: streaks, row: row, summary: summary, builds: builds, cachedBuilds: cachedBuilds, matchStats: matchStats, heroStats: heroStats,
+	return { M: M, rankedFix: rankedFix, isPlace: isPlace, deltaOf: deltaOf, history: history, rankHistory: rankHistory, matches: matches, streaks: streaks, row: row, summary: summary, builds: builds, cachedBuilds: cachedBuilds, matchStats: matchStats, heroStats: heroStats,
 		stats: stats, deathModel: deathModel, withKda: withKda, best: best, rankPoints: rankPoints, itemStats: itemStats, mates: mates, mateHeroes: mateHeroes, sortMatches: sortMatches, fillStats: fillStats, counted: counted, keepHistory: keepHistory, readKept: readKept,
 		keepNatives: keepNatives, natives: natives, withNatives: withNatives, dayCounts: dayCounts, idNatives: idNatives, pruneNatives: pruneNatives, clearNatives: clearNatives,
 		itemCards: itemCards, compactItem: compactItem, habits: habits, records: records, vsRank: vsRank, vsRankHeroes: vsRankHeroes, recordsSql: recordsSql };
