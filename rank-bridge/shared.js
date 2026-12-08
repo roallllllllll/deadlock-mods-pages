@@ -343,6 +343,16 @@ var DLRPage = (function () {
 		return out.reverse();
 	}
 
+	// build 148: the ranked rules' numbers in one place (bridge side; the game's are DLR.rkWinPts in dlr_common.js): a
+	// match's base points by season (season 1 +-300 from deadlock-api's season 1 ranked_delta; season 2 +-350) and the
+	// win streak bonus from the 3rd win in a row
+	var RANK_BASE = { 1: 300, 2: 350 }, RANK_BONUS = [70, 90, 110, 130];
+	// points of a win that makes run wins in a row in season sn (null: the season's rules unknown)
+	function winPts(sn, run) {
+		var base = RANK_BASE[sn];
+		return base ? base + (run >= 3 ? RANK_BONUS[Math.min(run - 3, RANK_BONUS.length - 1)] : 0) : null;
+	}
+
 	// ---------- drawing ----------
 
 	function r2(v) {
@@ -411,7 +421,7 @@ var DLRPage = (function () {
 		params: params, tell: tell, esc: esc, read: read, write: write, get: get, apiFetch: apiFetch, viaMirror: viaMirror, viaWay: viaWay, WAYS: WAYS, KEEP_MS: KEEP_MS,
 		MAX_TIER: MAX_TIER, COLORS: COLORS, ROMAN: ROMAN, split: split, progress: progress, curve: curve,
 		seasons: seasons, loadSeasons: loadSeasons, seasonAt: seasonAt, range: range, parseSeasons: parseSeasons,
-		monotonePath: monotonePath, lift: lift, r2: r2, message: message, date: date, time: time
+		RANK_BASE: RANK_BASE, winPts: winPts, monotonePath: monotonePath, lift: lift, r2: r2, message: message, date: date, time: time
 	};
 })();
 

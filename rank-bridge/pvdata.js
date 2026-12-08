@@ -447,23 +447,33 @@ var DLRPV = (function () {
 			n = m[M.win] && m[M.delta] > 0 ? n + 1 : 0;
 			out[m[M.id]] = n;
 		});
-		// (build 145: placements the game-only rows can't say: in a season where deadlock-api flags placement matches
-		// (a player's first ranked season; none in later ones), the season's first 8 ranked matches are the placements,
-		// so a game-only one among them is a placement of 0 points. Keyed "p" + start: game-only rows may have no id)
-		var by = {};
+		// (build 145: a game-only row among a season's placements (placements(), build 148: the one rule) is a
+		// placement of 0 points. Keyed "p" + start: game-only rows may have no id)
+		var P = placements(list);
 		list.forEach(function (m) {
-			if (m[M.mode] !== 4 || !m[M.t]) return;
+			if (m[M.mode] === 4 && m[M.nat] && m[M.delta] === null && P[placeKey(m)]) out["p" + m[M.t]] = 1;
+		});
+		return out;
+	}
+
+	// build 148: the placement rule, used by the rows (streaks) and the rank line / season numbers (rankedFix): in a
+	// season where deadlock-api flags placement matches (ranked_calibration_match; a player's first ranked season),
+	// the season's first 8 ranked matches (the game's placement rows, mode 8, too) are the placements. list should
+	// hold the game's own rows too (withNatives): deadlock-api lacks some. -> { placeKey: 1 }
+	function placeKey(m) { return m[M.id] > 0 ? m[M.id] : "t" + m[M.t]; }
+	function placements(list) {
+		var place = {}, by = {};
+		list.forEach(function (m) {
+			if ((m[M.mode] !== 4 && m[M.mode] !== 8) || !m[M.t]) return;
 			var sn = DLRPage.seasonAt(m[M.t]).n;
 			(by[sn] = by[sn] || []).push(m);
 		});
 		Object.keys(by).forEach(function (sn) {
 			var ms = by[sn];
 			if (!ms.some(function (m) { return m[M.cal]; })) return;
-			ms.sort(function (x, y) { return x[M.t] - y[M.t]; }).slice(0, 8).forEach(function (m) {
-				if (m[M.nat] && m[M.delta] === null) out["p" + m[M.t]] = 1;
-			});
+			ms.slice().sort(function (x, y) { return x[M.t] - y[M.t]; }).slice(0, 8).forEach(function (m) { place[placeKey(m)] = 1; });
 		});
-		return out;
+		return place;
 	}
 
 	// a row as the game draws it: [match id, hero, start, duration, mode code, win, k, d, a, souls, rank gain (null:
@@ -1288,35 +1298,30 @@ var DLRPV = (function () {
 	// Ranked page list / post-game screen), so it's on the line and counted; its badge may be 0 (the chart works it
 	// out from the line). -> { place: {id or "t"+start: 1}, pts: {id: points} }
 	function rankedFix(acc, d) {
-		var place = {}, pts = {}, by = {};
+		var pts = {}, by = {};
 		// (build 148: with the game's own rows too: deadlock-api lacks some placements, so its first 8 ranked matches of
 		// season 1 held rated ones; 1.47 left no season 1 point and the chart fell back to season 2)
 		if (acc && typeof withNatives === "function") d = withNatives(acc, d);
+		var place = placements(d);
 		d.forEach(function (m) {
-			// (a row the game marks placement (mode 8) holds a place among the first 8 too)
 			if ((m[M.mode] !== 4 && m[M.mode] !== 8) || !m[M.t]) return;
 			var sn = DLRPage.seasonAt(m[M.t]).n;
 			(by[sn] = by[sn] || []).push(m);
-		});
-		Object.keys(by).forEach(function (sn) {
-			var ms = by[sn];
-			if (!ms.some(function (m) { return m[M.cal]; })) return;
-			ms.slice().sort(function (x, y) { return x[M.t] - y[M.t]; }).slice(0, 8).forEach(function (m) { place[m[M.id] > 0 ? m[M.id] : "t" + m[M.t]] = 1; });
 		});
 		// (build 148: a finished season's rated match deadlock-api has no points for (any profile) takes the season's
 		// rules: a loss -base (0 with a shield used), a win +base plus the streak bonus (+70 at the 3rd win in a row,
 		// then 90 / 110 / 130). Season 1 (deadlock-api's ranked_delta on season 1 rows): base 300, same bonus as season 2
 		// (350). The current season is left to the mod's own calculation (rkState). Kept points still win (below))
-		var BASE = { 1: 300, 2: 350 }, curS = DLRPage.seasonAt(Math.floor(Date.now() / 1000)).n;
+		var curS = DLRPage.seasonAt(Math.floor(Date.now() / 1000)).n;
 		Object.keys(by).forEach(function (sn) {
-			var base = BASE[sn], run = 0;
+			var base = DLRPage.RANK_BASE[sn], run = 0;
 			if (!base || Number(sn) === curS) return;
 			by[sn].slice().sort(function (x, y) { return x[M.t] - y[M.t]; }).forEach(function (m) {
-				if (m[M.mode] !== 4 || place[m[M.id] > 0 ? m[M.id] : "t" + m[M.t]]) return;
+				if (m[M.mode] !== 4 || place[placeKey(m)]) return;
 				run = m[M.win] ? run + 1 : 0;
 				// (game-only rows too: their id is the game's or minus their start, as withNatives gives them)
 				if (typeof m[M.delta] === "number" || !m[M.id]) return;
-				pts[m[M.id]] = m[M.win] ? base + (run >= 3 ? [70, 90, 110, 130][Math.min(run, 6) - 3] : 0) : m[M.prot] ? 0 : -base;
+				pts[m[M.id]] = m[M.win] ? DLRPage.winPts(sn, run) : m[M.prot] ? 0 : -base;
 			});
 		});
 		try {
@@ -1325,24 +1330,32 @@ var DLRPV = (function () {
 		} catch (x) { }
 		return { place: place, pts: pts };
 	}
-	function isPlace(F, m) { return !!F.place[m[M.id] > 0 ? m[M.id] : "t" + m[M.t]]; }
+	function isPlace(F, m) { return !!F.place[placeKey(m)]; }
 	function deltaOf(F, m) { return typeof m[M.delta] === "number" ? m[M.delta] : typeof F.pts[m[M.id]] === "number" ? F.pts[m[M.id]] : null; }
+
+	// build 148: the rank line's points, one per rated ranked match, oldest first: [start, badge (0: the curve works it
+	// out), points, match id (0: game-only)]. Shared by rankHistory (bridge: hover rows, season numbers) and
+	// rank-history.html (the chart page), which built them apart until 1.48. d: the match history with the game's own
+	// rows (withNatives). Placements left out; a match with points but no badge is kept. -> { pts, F: rankedFix }
+	function rankPoints(acc, d) {
+		var pts = [], seen = {}, F = rankedFix(acc, d);
+		d.forEach(function (m) {
+			if (m[M.mode] !== 4 || !m[M.t] || seen[m[M.id]] || isPlace(F, m)) return;
+			var dl = deltaOf(F, m);
+			if (!(m[M.badge] > 0) && dl === null) return;
+			seen[m[M.id]] = 1;
+			pts.push([m[M.t], m[M.badge] > 0 ? m[M.badge] : 0, dl || 0, m[M.id] > 0 ? m[M.id] : 0]);
+		});
+		pts.sort(function (x, y) { return x[0] - y[0]; });
+		return { pts: pts, F: F };
+	}
 
 	function rankHistory(acc, season) {
 		return Promise.all([history(acc, false), DLRPage.loadSeasons()]).then(function (r) {
 			// (build 148: with the game's own rows: a finished season's match only the game has (season 1's 10/18 loss)
 			// takes the season's rules and is on the line, in the hover and counted)
 			r[0] = { d: withNatives(acc, r[0].d) };
-			var pts = [], seen = {}, F = rankedFix(acc, r[0].d);
-			r[0].d.forEach(function (m) {
-				// (build 147: no placements; a match with kept points but no badge too: the chart works its badge out)
-				if (m[M.mode] !== 4 || !m[M.t] || seen[m[M.id]] || isPlace(F, m)) return;
-				var dl = deltaOf(F, m);
-				if (!(m[M.badge] > 0) && dl === null) return;
-				seen[m[M.id]] = 1;
-				pts.push([m[M.t], m[M.badge] > 0 ? m[M.badge] : 0, dl || 0]);
-			});
-			pts.sort(function (x, y) { return x[0] - y[0]; });
+			var RP = rankPoints(acc, r[0].d), pts = RP.pts, F = RP.F;
 			var kept = typeof stored === "function" ? stored(acc) : null, g = kept && kept.g;
 			var all = DLRPage.curve(pts, g ? [g[0], g[1]] : null), ss = [];
 			all.forEach(function (x) { if (ss.indexOf(x[3]) < 0) ss.push(x[3]); });
@@ -1386,7 +1399,7 @@ var DLRPV = (function () {
 		});
 	}
 
-	return { M: M, rankedFix: rankedFix, isPlace: isPlace, deltaOf: deltaOf, history: history, rankHistory: rankHistory, matches: matches, streaks: streaks, row: row, summary: summary, builds: builds, cachedBuilds: cachedBuilds, matchStats: matchStats, heroStats: heroStats,
+	return { M: M, rankPoints: rankPoints, rankedFix: rankedFix, isPlace: isPlace, deltaOf: deltaOf, history: history, rankHistory: rankHistory, matches: matches, streaks: streaks, row: row, summary: summary, builds: builds, cachedBuilds: cachedBuilds, matchStats: matchStats, heroStats: heroStats,
 		stats: stats, deathModel: deathModel, withKda: withKda, best: best, rankPoints: rankPoints, itemStats: itemStats, mates: mates, mateHeroes: mateHeroes, sortMatches: sortMatches, fillStats: fillStats, counted: counted, keepHistory: keepHistory, readKept: readKept,
 		keepNatives: keepNatives, natives: natives, withNatives: withNatives, dayCounts: dayCounts, idNatives: idNatives, pruneNatives: pruneNatives, clearNatives: clearNatives,
 		itemCards: itemCards, compactItem: compactItem, habits: habits, records: records, vsRank: vsRank, vsRankHeroes: vsRankHeroes, recordsSql: recordsSql };
