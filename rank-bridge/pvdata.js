@@ -1137,7 +1137,7 @@ var DLRPV = (function () {
 	// k, d, a] (side "with") , b: [name, games, wins]
 	// best duo }
 	function mates(acc, side, season) {
-		var key = "dlr_pv_mt7_" + acc + "_" + side + "_" + season;
+		var key = "dlr_pv_mt8_" + acc + "_" + side + "_" + season;
 		return cached(key, 15 * MIN, function () { return loadMates(acc, side, season); }).then(function (d) {
 			// (names missing: the next look asks again rather than keep account numbers for a quarter of an hour)
 			if (d && d.miss) try { localStorage.setItem(key, JSON.stringify({ d: d, at: Date.now() - 14 * MIN })); } catch (x) { }
@@ -1193,6 +1193,10 @@ var DLRPV = (function () {
 				((by[acc] || {}).f || []).forEach(function (id) { friends[id] = 1; });
 				list.forEach(function (x) { if (((by[x[0]] || {}).f || []).indexOf(me) >= 0) friends[x[0]] = 1; });
 				if (est) list = list.filter(function (x) { return friends[x[0]] || x[1] >= FALLBACK_MIN; });
+				// (build 149: ranked points together: the rank line's points (deadlock-api's, kept, or the season's rules),
+				// placements left out)
+				var RF = null;
+				try { RF = side === "with" ? rankedFix(acc, mh) : null; } catch (z) { RF = null; }
 				var rows = list.map(function (x) {
 					var t = 0;
 					x[3].forEach(function (id) { if (startOf[id] > t) t = startOf[id]; });
@@ -1205,8 +1209,16 @@ var DLRPV = (function () {
 					});
 					var last5 = mine.slice(0, 5).map(function (m) { return m[M.win] ? "W" : "L"; }).join("");
 					var diff = all[0] && x[1] ? Math.round(100 * (x[2] / x[1] - all[1] / all[0])) : null, b = rk[x[0]];
+					// [17]: [ranked points together, ranked games with points] (side "with"; null otherwise)
+					var rp = null;
+					RF && mine.forEach(function (m) {
+						if (m[M.mode] !== 4 || isPlace(RF, m)) return;
+						var dl = deltaOf(RF, m);
+						if (typeof dl !== "number") return;
+						rp = rp || [0, 0]; rp[0] += dl; rp[1]++;
+					});
 					return [x[0], ((by[x[0]] || {}).n || String(x[0])).slice(0, 32), x[1], x[2], t, friends[x[0]] ? 1 : 0,
-						b ? b[0] : -1, b ? b[1] : 0, k, d, a, mine.length, top, last5, diff, null, kn];
+						b ? b[0] : -1, b ? b[1] : 0, k, d, a, mine.length, top, last5, diff, null, kn, rp];
 				});
 				var out = { r: rows, e: est, miss: list.some(function (x) { return !(by[x[0]] && by[x[0]].n); }) ? 1 : 0 };
 				if (side === "with") {
@@ -1231,14 +1243,37 @@ var DLRPV = (function () {
 					// games don't win it, minus my usual party win %) + KDA lift (1 point per 10% my KDA with them beats my usual
 					// party KDA), among those with DUO_MIN games together or more. "Usual" is my party games (with anyone in
 					// this list); under DUO_BASE_MIN of them, all my games
-					var DUO_PRIOR = 10, DUO_MIN = 5, DUO_BASE_MIN = 10, inParty = s[0] >= DUO_BASE_MIN;
-					var base = inParty ? s[1] / s[0] : all[0] ? all[1] / all[0] : 0.5;
+					var DUO_PRIOR = 10, DUO_MIN = 5, DUO_BASE_MIN = 10;
+					// (build 149: the baseline leaves this mate's own games out: with one main duo partner, "my party games"
+					// were mostly theirs, so their score drifted to 0 however well we did together. own[acc] = [games, wins,
+					// k, d, a] of my counted party games (this season) with them; KDA from deadlock-api rows only)
+					var own = {};
+					list.forEach(function (x) {
+						var o = own[x[0]] = [0, 0, 0, 0, 0];
+						x[3].forEach(function (id) {
+							var m = byId[id];
+							if (!m || !counted(m) || (r0 && (m[M.t] < r0[0] || (r0[1] && m[M.t] >= r0[1])))) return;
+							o[0]++; o[1] += m[M.win];
+							if (!m[M.nat]) { o[2] += m[M.k] || 0; o[3] += m[M.d] || 0; o[4] += m[M.a] || 0; }
+						});
+					});
+					// my usual win % and KDA without this mate: party games without them (DUO_BASE_MIN or more), else all games
+					// without them
+					function baseOf(acc) {
+						var o = own[acc] || [0, 0, 0, 0, 0], pg = s[0] - o[0];
+						if (pg >= DUO_BASE_MIN) return [(s[1] - o[1]) / pg, (pk[0] - o[2] + pk[2] - o[4]) / Math.max(1, pk[1] - o[3])];
+						var ag = all[0] - o[0];
+						return [ag > 0 ? (all[1] - o[1]) / ag : 0.5, (all[2] - o[2] + all[4] - o[4]) / Math.max(1, all[3] - o[3])];
+					}
 					// (Win ± against the same baseline as Duo Score)
-					(inParty || all[0]) && rows.forEach(function (x) { x[14] = x[2] ? Math.round(100 * (x[3] / x[2] - base)) : null; });
-					var kdaAll = inParty && pk[1] + pk[0] + pk[2] > 0 ? (pk[0] + pk[2]) / Math.max(1, pk[1]) : (all[2] + all[4]) / Math.max(1, all[3]);
+					rows.forEach(function (x) { x[14] = x[2] ? Math.round(100 * (x[3] / x[2] - baseOf(x[0])[0])) : null; });
 					var scored = rows.filter(function (x) { return x[2] >= DUO_MIN; }).map(function (x) {
+						var B = baseOf(x[0]), base = B[0], kdaAll = B[1];
 						var lift = 100 * ((x[3] + DUO_PRIOR * base) / (x[2] + DUO_PRIOR) - base);
-						var kl = x[11] > 0 && kdaAll > 0 ? 10 * (((x[8] + x[10]) / Math.max(1, x[9])) - kdaAll) / kdaAll : 0;
+						// (build 149: only games with K/D/A count (x[16]; a mate whose games are all game-only had KDA 0 -> -10),
+						// and the KDA lift is shrunk like the win lift: n / (n + DUO_PRIOR))
+						var kn = x[16] || 0;
+						var kl = kn > 0 && kdaAll > 0 ? 10 * (((x[8] + x[10]) / Math.max(1, x[9])) - kdaAll) / kdaAll * kn / (kn + DUO_PRIOR) : 0;
 						return [x, Math.round((lift + kl) * 10) / 10];
 					}).sort(function (a, b) { return b[1] - a[1] || b[0][2] - a[0][2]; });
 					// (each row's score at [15]: null under DUO_MIN games)
@@ -1298,7 +1333,7 @@ var DLRPV = (function () {
 	// Ranked page list / post-game screen), so it's on the line and counted; its badge may be 0 (the chart works it
 	// out from the line). -> { place: {id or "t"+start: 1}, pts: {id: points} }
 	function rankedFix(acc, d) {
-		var pts = {}, by = {};
+		var pts = {}, by = {}, calc = {};
 		// (build 148: with the game's own rows too: deadlock-api lacks some placements, so its first 8 ranked matches of
 		// season 1 held rated ones; 1.47 left no season 1 point and the chart fell back to season 2)
 		if (acc && typeof withNatives === "function") d = withNatives(acc, d);
@@ -1322,13 +1357,15 @@ var DLRPV = (function () {
 				// (game-only rows too: their id is the game's or minus their start, as withNatives gives them)
 				if (typeof m[M.delta] === "number" || !m[M.id]) return;
 				pts[m[M.id]] = m[M.win] ? DLRPage.winPts(sn, run) : m[M.prot] ? 0 : -base;
+				calc[m[M.id]] = 1;
 			});
 		});
 		try {
 			var c = (JSON.parse(localStorage.getItem("dlr_cfg") || "null") || {}).c || {};
-			if (String(c.me || "") === String(acc) && c.pg) Object.keys(c.pg).forEach(function (id) { if (c.pg[id] && c.pg[id][2] !== 1) pts[id] = c.pg[id][0]; });
+			if (String(c.me || "") === String(acc) && c.pg) Object.keys(c.pg).forEach(function (id) { if (c.pg[id] && c.pg[id][2] !== 1) { pts[id] = c.pg[id][0]; delete calc[id]; } });
 		} catch (x) { }
-		return { place: place, pts: pts };
+		// (build 149: calc = ids whose points are the rules' (shown with "~"))
+		return { place: place, pts: pts, calc: calc };
 	}
 	function isPlace(F, m) { return !!F.place[placeKey(m)]; }
 	function deltaOf(F, m) { return typeof m[M.delta] === "number" ? m[M.delta] : typeof F.pts[m[M.id]] === "number" ? F.pts[m[M.id]] : null; }
@@ -1384,12 +1421,12 @@ var DLRPV = (function () {
 				});
 			// the chart's points (one per ranked match of the season, oldest first, as rank-history.html draws them) with
 			// their matches: [match id, hero, win, rank points, k, d, a, badge after, placement, demotion protection used,
-			// souls, start]
+			// souls, start, 1 when the points are the season's rules (build 149: "~")]
 			var byT = {};
 			r[0].d.forEach(function (m) { if (m[M.mode] === 4 && m[M.t]) byT[m[M.t]] = m; });
 			var hm = mine.map(function (x) {
 				var m = byT[x[0]];
-				return m ? [m[M.id] > 0 ? m[M.id] : 0, m[M.hero], m[M.win], deltaOf(F, m), m[M.k] || 0, m[M.d] || 0, m[M.a] || 0, x[2], m[M.cal] || 0, m[M.prot] || 0, m[M.nw] || 0, x[0]] :
+				return m ? [m[M.id] > 0 ? m[M.id] : 0, m[M.hero], m[M.win], deltaOf(F, m), m[M.k] || 0, m[M.d] || 0, m[M.a] || 0, x[2], m[M.cal] || 0, m[M.prot] || 0, m[M.nw] || 0, x[0], typeof m[M.delta] !== "number" && F.calc[m[M.id]] ? 1 : 0] :
 					[0, 0, -1, null, 0, 0, 0, x[2], 0, 0, 0, x[0]];
 			});
 			var sl = DLRPage.seasons(), t0 = 0, t1 = 0;
