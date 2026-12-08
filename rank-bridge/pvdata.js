@@ -522,6 +522,9 @@ var DLRPV = (function () {
 			if (modeCode(m) !== 9 && m[M.nw] > 0) { t[2] += m[M.nw]; t[7]++; }
 		});
 		s.f = t;
+		// (build 146: the current season's start (unix s): the mod's rank calculation and chart rows stop there; 1.45's
+		// season 1 placements let them run into season 1)
+		s.t0 = DLRPage.seasonAt(Math.floor(Date.now() / 1000)).start;
 		return s;
 	}
 
@@ -1316,7 +1319,10 @@ var DLRPV = (function () {
 				return m ? [m[M.id], m[M.hero], m[M.win], m[M.delta], m[M.k], m[M.d], m[M.a], x[2], m[M.cal], m[M.prot], m[M.nw], x[0]] :
 					[0, 0, -1, null, 0, 0, 0, x[2], 0, 0, 0, x[0]];
 			});
-			return { s: cur, ss: ss, p: out.map(function (x) { return Math.round(x[1] * 100) / 100; }), b: out.length ? [out[0][2], out[out.length - 1][2]] : [0, 0], st: st, hm: hm };
+			var sl = DLRPage.seasons(), t0 = 0, t1 = 0;
+			sl.forEach(function (x, k) { if (x.n === cur) { t0 = x.start; t1 = sl[k + 1] ? sl[k + 1].start : 0; } });
+			// (build 146: t0 / t1 the shown season's start and the next one's: the mod adds only its own matches in between)
+			return { t0: t0, t1: t1, s: cur, ss: ss, p: out.map(function (x) { return Math.round(x[1] * 100) / 100; }), b: out.length ? [out[0][2], out[out.length - 1][2]] : [0, 0], st: st, hm: hm };
 		});
 	}
 

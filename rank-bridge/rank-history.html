@@ -5,7 +5,7 @@ svg { display: block; }
 </style>
 <body>
 <script src="shared.js?v=7ddaeaa6dd"></script>
-<script src="pvdata.js?v=018df2d1ae"></script>
+<script src="pvdata.js?v=993562220a"></script>
 <script>
 // Rank history chart of the profile page: rank-history.html#acc=<account>&p=<title prefix>&q=<request id>
 //   &n=<the 12 tier names, in the game's language>&pl=<"points" in the game's language>
@@ -158,6 +158,9 @@ function addOwn(d, own) {
 		var v = x.split(".").map(Number);
 		return (v.length === 4 || v.length === 5) && v[0] > 0 && v[1] > 0 && v.every(function (n) { return isFinite(n); }) ? v : null;
 	}).filter(Boolean);
+	// (build 146: only the current season's: the mod's rows reached into season 1 in 1.45)
+	var cur = DLRPage.seasonAt(Date.now() / 1000).n;
+	rows = rows.filter(function (v) { return DLRPage.seasonAt(v[0]).n === cur; });
 	if (!rows.length || !d) return d;
 	// (build 141-142: a match deadlock-api has too (same match id since 142, else start within 10 min since 143: two ranked matches can't start that close) takes the mod's badge and points: deadlock-api's points for a protected
 	// loss can be missing (0), which put the matches before it a subrank part too low)
