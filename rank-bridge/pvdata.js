@@ -1263,7 +1263,10 @@ var DLRPV = (function () {
 						var o = own[acc] || [0, 0, 0, 0, 0], pg = s[0] - o[0];
 						if (pg >= DUO_BASE_MIN) return [(s[1] - o[1]) / pg, (pk[0] - o[2] + pk[2] - o[4]) / Math.max(1, pk[1] - o[3])];
 						var ag = all[0] - o[0];
-						return [ag > 0 ? (all[1] - o[1]) / ag : 0.5, (all[2] - o[2] + all[4] - o[4]) / Math.max(1, all[3] - o[3])];
+						if (ag >= DUO_BASE_MIN) return [(all[1] - o[1]) / ag, (all[2] - o[2] + all[4] - o[4]) / Math.max(1, all[3] - o[3])];
+						// (build 149: almost all my games are with them (1 game without: its 100% win and KDA made a -39 score):
+						// nothing to compare with, so my overall numbers, them included: the score stays near 0)
+						return [all[0] ? all[1] / all[0] : 0.5, (all[2] + all[4]) / Math.max(1, all[3])];
 					}
 					// (Win ± against the same baseline as Duo Score)
 					rows.forEach(function (x) { x[14] = x[2] ? Math.round(100 * (x[3] / x[2] - baseOf(x[0])[0])) : null; });
