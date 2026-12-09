@@ -84,9 +84,11 @@ function kdaFor(acc, extra) {
 // (1.73, user 2026-12-09) kept scoreboards of game-only matches saved without the teams (before 1.60) get them from
 // deadlock-api's single-match metadata (it falls back to Steam for matches its history lacks): every player's team
 // ([9], 1 / 2), and players the scoreboard lacks with their K/D/A and hero. No game request (the game's match-details
-// limit). TF_MAX a run, one at a time; a match with no answer is asked again after a growing pause (TF_BACKOFF).
-// Resolves [filled, asked]
-var TF_TRY_KEY = "dlr_pv_tf_try", TF_MAX = 4, TF_BACKOFF = [3600e3, 6 * 3600e3, 864e5, 7 * 864e5];
+// limit). TF_MAX a run; a match with no answer is asked again after a growing pause (TF_BACKOFF).
+// 1.74: the route allows 3 requests an hour per IP: its 429 sets a cooldown of its own (family "tfm", until
+// retry-after; 1.73 used "pv", which paused every deadlock-api request) and is not a miss (no backoff).
+// Resolves [filled, asked, 1 when the route's cooldown held the rest]
+var TF_TRY_KEY = "dlr_pv_tf_try2", TF_MAX = 1, TF_BACKOFF = [3600e3, 6 * 3600e3, 864e5, 7 * 864e5];
 function teamFill(acc, hist) {
 	var kept = sbKept(), api = {}, M = DLRPV.M, tr = (DLRPage.read(TF_TRY_KEY, 30 * 864e5) || {}).m || {};
 	(hist || []).forEach(function (m) { if (m[M.id] > 0 && !m[M.nat]) api[m[M.id]] = 1; });
@@ -95,11 +97,12 @@ function teamFill(acc, hist) {
 		return /^\d+$/.test(id) && !api[id] && Array.isArray(me) && !me[9] &&
 			(!e || Date.now() - e[0] >= TF_BACKOFF[Math.min(Math.max(e[1], 1), TF_BACKOFF.length) - 1]);
 	}).slice(0, TF_MAX);
-	var filled = 0, i = 0;
+	var filled = 0, i = 0, asked = 0, cd = 0;
 	function next() {
 		if (i >= want.length) return Promise.resolve();
 		var id = want[i++];
-		return DLRPage.get("/v1/matches/" + id + "/metadata", "pv").then(function (r) {
+		asked++;
+		return DLRPage.get("/v1/matches/" + id + "/metadata", "tfm").then(function (r) {
 			var pl = ((r && (r.match_info || r)) || {}).players || [], k = sbKept(), e = k[id], kd = {};
 			var me = pl.filter(function (p) { return String(p.account_id) === String(acc); })[0];
 			if (!e || !e.p || !me || typeof me.team !== "number") throw new Error("no players");
@@ -117,15 +120,15 @@ function teamFill(acc, hist) {
 			delete tr[id];
 			filled++;
 		}).catch(function (x) {
+			// (the route's limit: nothing asked, no backoff; the rest wait for the cooldown)
+			if (/429|cooldown/.test(String(x))) { i = want.length; asked--; cd = 1; return; }
 			tr[id] = [Date.now(), Math.min(((tr[id] || [0, 0])[1] || 0) + 1, TF_BACKOFF.length)];
-			// (deadlock-api's cooldown: the rest wait for the next run)
-			if (/429|cooldown/.test(String(x))) i = want.length;
 		}).then(next);
 	}
 	if (!want.length) return Promise.resolve([0, 0]);
 	return next().then(function () {
 		DLRPage.write(TF_TRY_KEY, { m: tr });
-		return [filled, want.length];
+		return [filled, asked, cd];
 	});
 }
 // (teamFill, waited for at most ms: what is not done by then lands for the next ask)
@@ -907,7 +910,7 @@ var jobs = {
 				// (1.73: on the Vanilla filters, kept scoreboards without teams get them from deadlock-api first, up to 6 s)
 				if (!f.van) return h0;
 				return teamFillFor(acc, h0.d, 6000).then(function (r) {
-					if (r && r[1]) job.send({ k: "tf", n: r[0], m: r[1] }, 0);
+					if (r && (r[1] || r[2])) job.send({ k: "tf", n: r[0], m: r[1], cd: r[2] || 0 }, 0);
 					return h0;
 				});
 			}).then(function (h0) {
