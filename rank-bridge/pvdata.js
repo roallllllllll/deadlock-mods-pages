@@ -581,14 +581,19 @@ var DLRPV = (function () {
 			// (PROBE 1.80: every hero's rows [all, in a mode card, other modes (code: count)], to compare with the game's own
 			// per-hero count (user 2026-12-09: one hero's mode cards fell well short of Played))
 			// (PROBE 1.80 rebuild: [3] deadlock-api rows, [4] game-only rows, [5] same hero + start within 3 min in both
-			// (dupes, filled below), [6] oldest start, [7] left early (M.left), [8] start list per source for the dupe check)
+			// (dupes, filled below), [6] oldest start, [7] left early (M.left), [8] rows per mode code, [9] wins,
+			// [10] / [11] kills / assists of the rows with K/D/A known, [12] how many, [13] start list per source for
+			// the dupe check)
 			if (!hero) {
-				var p0 = ph[m[M.hero]] || (ph[m[M.hero]] = [0, 0, {}, 0, 0, 0, 0, 0, [[], []]]);
+				var p0 = ph[m[M.hero]] || (ph[m[M.hero]] = [0, 0, {}, 0, 0, 0, 0, 0, {}, 0, 0, 0, 0, [[], []]]);
 				p0[0]++; md[c] ? p0[1]++ : (p0[2][c] = (p0[2][c] || 0) + 1);
 				m[M.nat] ? p0[4]++ : p0[3]++;
 				m[M.t] > 0 && (!p0[6] || m[M.t] < p0[6]) && (p0[6] = m[M.t]);
 				m[M.left] && p0[7]++;
-				p0[8][m[M.nat] ? 1 : 0].push(m[M.t] || 0);
+				p0[8][c] = (p0[8][c] || 0) + 1;
+				p0[9] += m[M.win] ? 1 : 0;
+				if (m[M.nat] !== 1) { p0[10] += m[M.k] || 0; p0[11] += m[M.a] || 0; p0[12]++; }
+				p0[13][m[M.nat] ? 1 : 0].push(m[M.t] || 0);
 			}
 			// (1.68: [3..5] kills / deaths / assists of the games with them known, [6] how many: the game-only rows nobody
 			// read (M.nat 1) have none, the card estimates them as the mode's average)
@@ -601,9 +606,9 @@ var DLRPV = (function () {
 			if (counted(m) && m[M.nat] !== 1 && m[M.id] > 0 && (m[M.k] || 0) + (m[M.a] || 0) > 0) pool.push(m);
 		});
 		Object.keys(ph).forEach(function (h) {
-			var q = ph[h], a0 = q[8][0], n0 = q[8][1];
+			var q = ph[h], a0 = q[13][0], n0 = q[13][1];
 			q[5] = n0.filter(function (t) { return t > 0 && a0.some(function (u) { return Math.abs(u - t) <= 180; }); }).length;
-			q.length = 8;
+			q.length = 13;
 		});
 		function kda(m) { return ((m[M.k] || 0) + (m[M.a] || 0)) / Math.max(1, m[M.d] || 0); }
 		pool.sort(function (a, b) { return kda(b) - kda(a) || (b[M.k] + b[M.a]) - (a[M.k] + a[M.a]) || b[M.t] - a[M.t]; });
