@@ -511,12 +511,11 @@ var DLRPV = (function () {
 	function summary(list, g, f) {
 		var mh = list.filter(counted), s = { n: 0, w: 0, k: 0, d: 0, a: 0 };
 		mh.forEach(function (m) { s.n++; s.w += m[M.win]; s.k += m[M.k]; s.d += m[M.d]; s.a += m[M.a]; });
-		// (1.65, user 2026-12-09: the header's Matches / Wins count every mode, as the game's own Games played does
-		// (Street Brawl and bots in it): na / wa every row, ap = [games, wins] of deadlock-api's rows alone (the
-		// header with API picked), nn = the game-only rows in na (the header's source tag)
-		s.na = list.length; s.wa = 0; s.ap = [0, 0]; s.nn = 0;
-		list.forEach(function (m) {
-			s.wa += m[M.win] ? 1 : 0;
+		// (1.66, user 2026-12-09: the header's Matches / Wins are ranked + unranked games (counted(), low priority in
+		// unranked), as n / w above (game-only rows in them). ap = [games, wins] of deadlock-api's rows alone (the header
+		// with API picked), nn = the game-only rows in n (the header's source tag). 1.65 counted every mode (na / wa))
+		s.ap = [0, 0]; s.nn = 0;
+		mh.forEach(function (m) {
 			if (m[M.nat]) s.nn++; else { s.ap[0]++; s.ap[1] += m[M.win] ? 1 : 0; }
 		});
 		// (last 10: the 10 newest matches of every mode, bots, Street Brawl and the game's own matches included: the
@@ -545,19 +544,25 @@ var DLRPV = (function () {
 			if (modeCode(m) !== 9 && m[M.nw] > 0) { t[2] += m[M.nw]; t[7]++; }
 		});
 		s.f = t;
+		// (1.66, user 2026-12-09: the modes dropdown's counts: [ranked, unranked, other] with the hero / result / day filters
+		// (and the season for ranked: picking another mode clears it), whichever mode or Vanilla choice is picked)
+		var fx = f || {};
+		s.mc = ["ranked", "unranked", "other"].map(function (md) {
+			return matches(list, { hero: fx.hero, res: fx.res, day: fx.day, season: md === "ranked" ? fx.season : 0, mode: md }).length;
+		});
 		// (build 146: the current season's start (unix s): the mod's rank calculation and chart rows stop there; 1.45's
 		// season 1 placements let them run into season 1)
 		s.t0 = DLRPage.seasonAt(Math.floor(Date.now() / 1000)).start;
 		return s;
 	}
 
-	// Win % by mode and the best games, for the stats tab: { md: [[mode code, games, wins]] for ranked (4), unranked
-	// (1, low priority ones in it) and Street Brawl (9); bg: the BEST_N best games by KDA (kills + assists over deaths,
+	// Games and win % by mode and the best games, for the stats tab: { md: [[mode code, games, wins]] for ranked (4),
+	// unranked (1, low priority ones in it), Street Brawl (9) and bots (3, 1.66); bg: the BEST_N best games by KDA (kills + assists over deaths,
 	// then kills + assists), normal games with kills / deaths / assists known: [match id, hero, k, d, a, win, start,
 	// mode code] }. f.hero: one hero's games only.
 	var BEST_N = 5;
 	function best(list, f) {
-		var hero = f && f.hero, md = { 4: [4, 0, 0], 1: [1, 0, 0], 9: [9, 0, 0] }, pool = [];
+		var hero = f && f.hero, md = { 4: [4, 0, 0], 1: [1, 0, 0], 9: [9, 0, 0], 3: [3, 0, 0] }, pool = [];
 		list.forEach(function (m) {
 			if (hero && m[M.hero] !== hero) return;
 			var c = modeCode(m);
@@ -571,7 +576,7 @@ var DLRPV = (function () {
 		function rows(sel) { return sel.slice(0, BEST_N).map(function (m) { return [m[M.id], m[M.hero], m[M.k], m[M.d], m[M.a], m[M.win], m[M.t], modeCode(m)]; }); }
 		// (bgr / bgu: the best ranked / unranked ones)
 		return {
-			md: [md[4], md[1], md[9]],
+			md: [md[4], md[1], md[9], md[3]],
 			bg: rows(pool),
 			bgr: rows(pool.filter(function (m) { return m[M.mode] === 4; })),
 			bgu: rows(pool.filter(function (m) { return m[M.mode] !== 4; }))
