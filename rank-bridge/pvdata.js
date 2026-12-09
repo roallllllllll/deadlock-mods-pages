@@ -399,10 +399,11 @@ var DLRPV = (function () {
 		return list.filter(function (m) {
 			if (day && (m[M.t] < day[0] || m[M.t] >= day[1])) return false;
 			if (f.hero && m[M.hero] !== f.hero) return false;
-			// (build 153, van: game-only matches whose K/D/A nobody has: run withKda first, so read ones are M.nat 2)
-			if (f.van === 1 && m[M.nat] !== 1) return false;
-			// (1.60 rebuild, van 2: "To load for Teammates": the game-only matches f.only lists, by id: sbGames' left)
-			if (f.van === 2 && !(f.only && f.only[m[M.id]])) return false;
+			// (1.70 rebuild, user 2026-12-09: loaded matches stay. van 1 "Vanilla only (All modes)": every Vanilla row (the
+			// game's own, deadlock-api lacks them; M.nat 1 not read, 2 read); van 2 "Vanilla only (Ranked + Unranked)": the
+			// ones Teammates counts (counted). Up to 1.70 van 1 kept only M.nat 1 and van 2 only sbGames' left (f.only))
+			if (f.van && !m[M.nat]) return false;
+			if (f.van === 2 && !counted(m)) return false;
 			if (f.mode === "ranked" && m[M.mode] !== 4) return false;
 			if (f.mode === "unranked" && !(m[M.mode] === 1 && m[M.gmode] === 1)) return false;
 			if (f.mode === "other" && (m[M.mode] === 4 || (m[M.mode] === 1 && m[M.gmode] === 1))) return false;
