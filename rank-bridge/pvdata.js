@@ -579,7 +579,7 @@ var DLRPV = (function () {
 			var c = modeCode(m);
 			if (c === 10) c = 1;
 			// (PROBE 1.80: every hero's rows [all, in a mode card, other modes (code: count)], to compare with the game's own
-			// per-hero count (user 2026-12-09: Billy's mode cards added up to 24 of the game's 43))
+			// per-hero count (user 2026-12-09: one hero's mode cards fell well short of Played))
 			if (!hero) { var p0 = ph[m[M.hero]] || (ph[m[M.hero]] = [0, 0, {}]); p0[0]++; md[c] ? p0[1]++ : (p0[2][c] = (p0[2][c] || 0) + 1); }
 			// (1.68: [3..5] kills / deaths / assists of the games with them known, [6] how many: the game-only rows nobody
 			// read (M.nat 1) have none, the card estimates them as the mode's average)
