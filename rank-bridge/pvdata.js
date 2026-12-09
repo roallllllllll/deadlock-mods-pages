@@ -1183,9 +1183,11 @@ var DLRPV = (function () {
 	// players' teams (sb: the bridge's kept scoreboards, p[acc][9] = team 1 / 2) count on the Teammates tab: for each
 	// listed mate on the profile's team (games, wins, K/D/A, duo score) and in "In a party" when one was there, else
 	// "Solo". The match's result and mode come from the game's own row (withNatives), joined by id or else by start
-	// (3 min) and length (3 s). Returns [[match row with the read K/D/A (M.nat 2, id = the match id), [mate ids]]]
+	// (3 min) and length (3 s). Returns [[match row with the read K/D/A (M.nat 2, id = the match id), [mate ids],
+	// [enemy ids]]]; out.left = the game's own counted rows with no such scoreboard (Vanilla's "not counted yet")
 	function sbGames(acc, mh, sb) {
-		var out = [], apiIds = {}, byId = {}, noId = [];
+		var out = [], apiIds = {}, byId = {}, noId = [], used = {};
+		out.left = [];
 		if (!sb) return out;
 		mh.forEach(function (m) { if (m[M.id] > 0 && !m[M.nat]) apiIds[m[M.id]] = 1; });
 		withNatives(acc, mh).forEach(function (m) {
@@ -1206,19 +1208,29 @@ var DLRPV = (function () {
 				if (bi >= 0) { m = noId[bi]; noId[bi] = null; }
 			}
 			if (!m) return;
+			used[m[M.id] > 0 ? "i" + m[M.id] : "t" + m[M.t]] = 1;
 			var c = m.slice();
 			c[M.id] = Number(id); c[M.k] = Number(me[0]) || 0; c[M.d] = Number(me[1]) || 0; c[M.a] = Number(me[2]) || 0; c[M.nat] = 2;
-			var mt = Object.keys(e.p).filter(function (a) { return a !== String(acc) && Array.isArray(e.p[a]) && e.p[a][9] === me[9]; }).map(Number);
-			out.push([c, mt]);
+			var mt = [], en = [];
+			Object.keys(e.p).forEach(function (a) {
+				var p = e.p[a];
+				if (a === String(acc) || !Array.isArray(p) || !p[9]) return;
+				(p[9] === me[9] ? mt : en).push(Number(a));
+			});
+			out.push([c, mt, en]);
 		});
+		Object.keys(byId).forEach(function (id) { used["i" + id] || out.left.push(byId[id]); });
+		noId.forEach(function (n) { n && !used["t" + n[M.t]] && out.left.push(n); });
+		out.left = out.left.filter(counted);
 		return out;
 	}
 	function mates(acc, side, season, sb) {
 		// (build 160: the key carries how many kept scoreboards have this player's team, so a new one shows at once)
 		var nsb = 0;
 		Object.keys(sb || {}).forEach(function (id) { var p = sb[id] && sb[id].p && sb[id].p[acc]; if (Array.isArray(p) && p[9]) nsb++; });
-		var key = "dlr_pv_mt12_" + acc + "_" + side + "_" + season + "_" + nsb;
-		return cached(key, 15 * MIN, function () { return loadMates(acc, side, season, side === "with" ? sb : null); }).then(function (d) {
+		// (Teammates' API / Vanilla box: sb only with Vanilla; null = deadlock-api's matches alone)
+		var key = "dlr_pv_mt13_" + acc + "_" + side + "_" + season + "_" + (sb ? "v" + nsb : "a");
+		return cached(key, 15 * MIN, function () { return loadMates(acc, side, season, sb); }).then(function (d) {
 			// (names missing: the next look asks again rather than keep account numbers for a quarter of an hour)
 			if (d && d.miss) try { localStorage.setItem(key, JSON.stringify({ d: d, at: Date.now() - 14 * MIN })); } catch (x) { }
 			return d;
@@ -1252,6 +1264,9 @@ var DLRPV = (function () {
 			mh.forEach(function (m) { startOf[m[M.id]] = m[M.t]; byId[m[M.id]] = m; });
 			// (my overall win % over the same time range, for the "with / against them" difference)
 			var r1 = seasonRange(season), all = [0, 0, 0, 0, 0];
+			// (Vanilla: [game-only matches counted, game-only matches without a scoreboard with teams] in the range)
+			var inR1 = function (m) { return !(r1 && (m[M.t] < r1[0] || (r1[1] && m[M.t] >= r1[1]))); };
+			var vn = sb ? [sbx.filter(function (z) { return counted(z[0]) && inR1(z[0]); }).length, sbx.left.filter(inR1).length] : null;
 			mh.forEach(function (m) {
 				if (!counted(m) || (r1 && (m[M.t] < r1[0] || (r1[1] && m[M.t] >= r1[1])))) return;
 				all[0]++; all[1] += m[M.win];
@@ -1280,7 +1295,7 @@ var DLRPV = (function () {
 				if (sbx.length) list = list.map(function (x) {
 					var add = sbx.filter(function (z) {
 						var m = z[0];
-						return z[1].indexOf(Number(x[0])) >= 0 && counted(m) && !(r1 && (m[M.t] < r1[0] || (r1[1] && m[M.t] >= r1[1])));
+						return z[side === "with" ? 1 : 2].indexOf(Number(x[0])) >= 0 && counted(m) && !(r1 && (m[M.t] < r1[0] || (r1[1] && m[M.t] >= r1[1])));
 					});
 					if (!add.length) return x;
 					var w = 0;
@@ -1314,7 +1329,7 @@ var DLRPV = (function () {
 					return [x[0], ((by[x[0]] || {}).n || String(x[0])).slice(0, 32), x[1], x[2], t, friends[x[0]] ? 1 : 0,
 						b ? b[0] : -1, b ? b[1] : 0, k, d, a, mine.length, top, last5, diff, null, kn, rp];
 				});
-				var out = { r: rows, e: est, miss: list.some(function (x) { return !(by[x[0]] && by[x[0]].n); }) ? 1 : 0 };
+				var out = { r: rows, e: est, vn: vn, miss: list.some(function (x) { return !(by[x[0]] && by[x[0]].n); }) ? 1 : 0 };
 				if (side === "with") {
 					var r0 = seasonRange(season), party = {};
 					list.forEach(function (x) { x[3].forEach(function (id) { party[id] = 1; }); });
