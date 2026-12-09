@@ -328,8 +328,13 @@ var DLRPV = (function () {
 	}
 	// the history with the game's matches deadlock-api lacks (the same match: the same id, or the same hero started
 	// within two minutes)
+	// (PROBE 1.80 third rebuild: matches both the game's list (with its id) and deadlock-api have, where the hero differs:
+	// { n: compared, o: oldest compared start, mis: [[match id, deadlock-api's hero, the game's hero, mode code, start]] }
+	// per account, from the last withNatives; heroMis(acc) reads it)
+	var HERO_MIS = {};
+	function heroMis(acc) { return HERO_MIS[acc] || null; }
 	function withNatives(acc, list) {
-		var nat = natives(acc);
+		var nat = natives(acc), hm = HERO_MIS[acc] = { n: 0, o: 0, mis: [] };
 		if (!nat.length) return list;
 		// (start times by hero: the history's and the ones added, so one match the game showed twice is added once)
 		// (build 123: or one hour off with the same length within 3 s: matches from before a daylight saving change. The
@@ -355,6 +360,11 @@ var DLRPV = (function () {
 			// (deadlock-api has it: the game's word that it was a low priority match is kept on its row)
 			if (n[0] && ids[n[0]]) {
 				if (lp && byId[n[0]]) byId[n[0]][M.lp] = 1;
+				var am = byId[n[0]];
+				if (am) {
+					hm.n++; am[M.t] > 0 && (!hm.o || am[M.t] < hm.o) && (hm.o = am[M.t]);
+					n[1] && am[M.hero] !== n[1] && hm.mis.length < 80 && hm.mis.push([n[0], am[M.hero], n[1], modeCode(am), am[M.t]]);
+				}
 				return;
 			}
 			if (near(n[1], n[2], n[3])) return;
@@ -1794,7 +1804,7 @@ var DLRPV = (function () {
 	}
 
 	return { M: M, rankPoints: rankPoints, rankedFix: rankedFix, isPlace: isPlace, deltaOf: deltaOf, history: history, rankHistory: rankHistory, matches: matches, streaks: streaks, row: row, summary: summary, builds: builds, cachedBuilds: cachedBuilds, matchStats: matchStats, heroStats: heroStats,
-		stats: stats, deathModel: deathModel, withKda: withKda, sbGames: sbGames, needTeams: needTeams, vanCounts: vanCounts, setNl: setNl, best: best, rankPoints: rankPoints, itemStats: itemStats, mates: mates, mateHeroes: mateHeroes, sortMatches: sortMatches, fillStats: fillStats, counted: counted, keepHistory: keepHistory, readKept: readKept,
+		stats: stats, deathModel: deathModel, withKda: withKda, sbGames: sbGames, needTeams: needTeams, vanCounts: vanCounts, setNl: setNl, best: best, heroMis: heroMis, rankPoints: rankPoints, itemStats: itemStats, mates: mates, mateHeroes: mateHeroes, sortMatches: sortMatches, fillStats: fillStats, counted: counted, keepHistory: keepHistory, readKept: readKept,
 		keepNatives: keepNatives, natives: natives, withNatives: withNatives, dayCounts: dayCounts, idNatives: idNatives, pruneNatives: pruneNatives, clearNatives: clearNatives,
 		itemCards: itemCards, compactItem: compactItem, habits: habits, records: records, vsRank: vsRank, vsRankHeroes: vsRankHeroes, recordsSql: recordsSql };
 })();
