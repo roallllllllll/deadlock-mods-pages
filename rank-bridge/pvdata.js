@@ -355,16 +355,29 @@ var DLRPV = (function () {
 			byId[m[M.id]] = m;
 			(starts[m[M.hero]] || (starts[m[M.hero]] = [])).push([m[M.t], m[M.dur]]);
 		});
+		// (probe: the game's list rows have no match id (only opened matches get one), so match by start within 2 min and
+		// length within 3 s, any hero)
+		var bk = {}, byI = {};
+		list.forEach(function (m) {
+			byI[m[M.id]] = m;
+			if (m[M.t] > 0) (bk[Math.floor(m[M.t] / 120)] || (bk[Math.floor(m[M.t] / 120)] = [])).push(m);
+		});
+		nat.forEach(function (n) {
+			if (!(n[2] > 0)) return;
+			var am = (n[0] && byI[n[0]]) || null, b0 = Math.floor(n[2] / 120);
+			for (var j = b0 - 1; j <= b0 + 1 && !am; j++)
+				(bk[j] || []).forEach(function (m) {
+					!am && Math.abs(m[M.t] - n[2]) <= 120 && n[3] > 0 && m[M.dur] > 0 && Math.abs(m[M.dur] - n[3]) <= 3 && (am = m);
+				});
+			if (!am) return;
+			hm.n++; (!hm.o || am[M.t] < hm.o) && (hm.o = am[M.t]);
+			n[1] && am[M.hero] !== n[1] && hm.mis.length < 80 && hm.mis.push([am[M.id], am[M.hero], n[1], modeCode(am), am[M.t]]);
+		});
 		nat.forEach(function (n) {
 			var lp = n[4] === NAT_LOWPRI ? 1 : 0;
 			// (deadlock-api has it: the game's word that it was a low priority match is kept on its row)
 			if (n[0] && ids[n[0]]) {
 				if (lp && byId[n[0]]) byId[n[0]][M.lp] = 1;
-				var am = byId[n[0]];
-				if (am) {
-					hm.n++; am[M.t] > 0 && (!hm.o || am[M.t] < hm.o) && (hm.o = am[M.t]);
-					n[1] && am[M.hero] !== n[1] && hm.mis.length < 80 && hm.mis.push([n[0], am[M.hero], n[1], modeCode(am), am[M.t]]);
-				}
 				return;
 			}
 			if (near(n[1], n[2], n[3])) return;
