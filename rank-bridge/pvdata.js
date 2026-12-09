@@ -568,10 +568,32 @@ var DLRPV = (function () {
 
 	// the history with the K/D/A the game showed (kda: { match id: [k, d, a] }, from the mod) laid on the game's own
 	// matches deadlock-api lacks (those become M.nat 2: game matches with K/D/A known)
+	// (build 152: a game row without a match id (read from the profile's dated boxes) takes the K/D/A of a scoreboard
+	// whose start ([3], unix s) is within 3 min and length ([4], s) within 3 s, the closest one, each used once; ids
+	// the history already has are left out)
 	function withKda(list, kda) {
 		if (!kda) return list;
+		var ids = {}, cand = [];
+		list.forEach(function (m) { if (m[M.id] > 0) ids[m[M.id]] = 1; });
+		Object.keys(kda).forEach(function (id) {
+			var z = kda[id];
+			if (!ids[id] && Array.isArray(z) && z.length >= 5 && z[3] > 15e8 && z[4] > 0) cand.push(z);
+		});
+		function byTime(m) {
+			if (!(m[M.t] > 15e8) || !(m[M.dur] > 0)) return null;
+			var best = -1, bs = 1e9;
+			cand.forEach(function (z, i) {
+				if (!z || Math.abs(z[3] - m[M.t]) > 180 || Math.abs(z[4] - m[M.dur]) > 3) return;
+				var sc = Math.abs(z[3] - m[M.t]) / 60 + Math.abs(z[4] - m[M.dur]);
+				if (sc < bs) { bs = sc; best = i; }
+			});
+			if (best < 0) return null;
+			var z = cand[best];
+			cand[best] = null;
+			return z;
+		}
 		return list.map(function (m) {
-			var z = m[M.nat] === 1 && m[M.id] > 0 ? kda[m[M.id]] : null;
+			var z = m[M.nat] === 1 ? (m[M.id] > 0 ? kda[m[M.id]] : byTime(m)) : null;
 			if (!z || z.length < 3) return m;
 			var c = m.slice();
 			c[M.k] = Number(z[0]) || 0; c[M.d] = Number(z[1]) || 0; c[M.a] = Number(z[2]) || 0; c[M.nat] = 2;

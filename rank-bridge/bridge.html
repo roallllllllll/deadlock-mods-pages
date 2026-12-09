@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=83770f3df8"></script><script src="playstyle.js?v=35b1800f2a"></script><script src="pvdata.js?v=60c56861df"></script><script>
+<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=83770f3df8"></script><script src="playstyle.js?v=35b1800f2a"></script><script src="pvdata.js?v=87e7d66c99"></script><script>
 // Bridge page of the Deadlock rank mod, opened by the game in a hidden HTML panel (the game's HTML panels only open
 // http(s) pages, so it is hosted on GitHub Pages):
 //   bridge.html#job=<profile|ranks|allbadges|party>&p=<title prefix>&q=<request id>&acc=<account>|accs=<accounts>|f=..&e=..
@@ -50,6 +50,9 @@ function kdaAdd(add) {
 			var v = by[id];
 			if (!/^\d+$/.test(id) || !Array.isArray(v) || v.length < 3) return;
 			var z = [0, 1, 2].map(function (i) { return Math.max(0, Math.round(Number(v[i]) || 0)); });
+			// (build 152: the match's start and length too, when known: game rows without a match id join by them)
+			if (Number(v[3]) > 15e8 && Number(v[4]) > 0) z.push(Math.round(Number(v[3])), Math.round(Number(v[4])));
+			else if (e.d[id] && e.d[id].length >= 5) z.push(e.d[id][3], e.d[id][4]);
 			if (JSON.stringify(e.d[id]) !== JSON.stringify(z)) { e.d[id] = z; c++; }
 		});
 		if (!c) return;
@@ -72,9 +75,9 @@ function kdaFor(acc, extra) {
 	if (e && e.d) Object.keys(e.d).forEach(function (id) { o[id] = e.d[id]; });
 	Object.keys(sb).forEach(function (id) {
 		var p = sb[id] && sb[id].p && sb[id].p[acc];
-		if (Array.isArray(p) && p.length >= 3) o[id] = [p[0], p[1], p[2]];
+		if (Array.isArray(p) && p.length >= 3) o[id] = [p[0], p[1], p[2], sb[id].st || 0, sb[id].dur || 0];
 	});
-	Object.keys(extra || {}).forEach(function (id) { if (Array.isArray(extra[id]) && extra[id].length >= 3) o[id] = extra[id]; });
+	Object.keys(extra || {}).forEach(function (id) { if (Array.isArray(extra[id]) && extra[id].length >= 3) o[id] = extra[id].length >= 5 || !o[id] ? extra[id] : extra[id].slice(0, 3).concat(o[id].slice(3, 5)); });
 	return o;
 }
 
@@ -938,7 +941,7 @@ var jobs = {
 			Object.keys(add || {}).forEach(function (id) {
 				var e = add[id];
 				if (!/^\d+$/.test(id) || !e || !e.p) return;
-				Object.keys(e.p).forEach(function (a) { if (Array.isArray(e.p[a])) (kd[a] || (kd[a] = {}))[id] = e.p[a]; });
+				Object.keys(e.p).forEach(function (a) { if (Array.isArray(e.p[a])) (kd[a] || (kd[a] = {}))[id] = e.p[a].slice(0, 3).concat([e.st || 0, e.dur || 0]); });
 			});
 			kdaAdd(kd);
 			job.send({ k: "done", n: n }, 1);
