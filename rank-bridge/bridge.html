@@ -81,6 +81,58 @@ function kdaFor(acc, extra) {
 	return o;
 }
 
+// (1.73, user 2026-12-09) kept scoreboards of game-only matches saved without the teams (before 1.60) get them from
+// deadlock-api's single-match metadata (it falls back to Steam for matches its history lacks): every player's team
+// ([9], 1 / 2), and players the scoreboard lacks with their K/D/A and hero. No game request (the game's match-details
+// limit). TF_MAX a run, one at a time; a match with no answer is asked again after a growing pause (TF_BACKOFF).
+// Resolves [filled, asked]
+var TF_TRY_KEY = "dlr_pv_tf_try", TF_MAX = 4, TF_BACKOFF = [3600e3, 6 * 3600e3, 864e5, 7 * 864e5];
+function teamFill(acc, hist) {
+	var kept = sbKept(), api = {}, M = DLRPV.M, tr = (DLRPage.read(TF_TRY_KEY, 30 * 864e5) || {}).m || {};
+	(hist || []).forEach(function (m) { if (m[M.id] > 0 && !m[M.nat]) api[m[M.id]] = 1; });
+	var want = Object.keys(kept).filter(function (id) {
+		var me = kept[id] && kept[id].p && kept[id].p[acc], e = tr[id];
+		return /^\d+$/.test(id) && !api[id] && Array.isArray(me) && !me[9] &&
+			(!e || Date.now() - e[0] >= TF_BACKOFF[Math.min(Math.max(e[1], 1), TF_BACKOFF.length) - 1]);
+	}).slice(0, TF_MAX);
+	var filled = 0, i = 0;
+	function next() {
+		if (i >= want.length) return Promise.resolve();
+		var id = want[i++];
+		return DLRPage.get("/v1/matches/" + id + "/metadata", "pv").then(function (r) {
+			var pl = ((r && (r.match_info || r)) || {}).players || [], k = sbKept(), e = k[id], kd = {};
+			var me = pl.filter(function (p) { return String(p.account_id) === String(acc); })[0];
+			if (!e || !e.p || !me || typeof me.team !== "number") throw new Error("no players");
+			pl.forEach(function (p) {
+				var a = String(p.account_id || "");
+				if (!/^\d+$/.test(a) || a === "0" || typeof p.team !== "number") return;
+				var v = Array.isArray(e.p[a]) ? e.p[a].slice() : [p.kills || 0, p.deaths || 0, p.assists || 0, p.hero_id || 0, p.net_worth || 0, 0, 0, 0, null];
+				while (v.length < 9) v.push(null);
+				v[9] = p.team + 1;
+				e.p[a] = v;
+				if (!kdaKept()[a] || !(kdaKept()[a].d || {})[id]) kd[a] = {}, kd[a][id] = [p.kills || 0, p.deaths || 0, p.assists || 0, e.st || 0, e.dur || 0];
+			});
+			DLRPage.write(SB_KEY, { m: k });
+			kdaAdd(kd);
+			delete tr[id];
+			filled++;
+		}).catch(function (x) {
+			tr[id] = [Date.now(), Math.min(((tr[id] || [0, 0])[1] || 0) + 1, TF_BACKOFF.length)];
+			// (deadlock-api's cooldown: the rest wait for the next run)
+			if (/429|cooldown/.test(String(x))) i = want.length;
+		}).then(next);
+	}
+	if (!want.length) return Promise.resolve([0, 0]);
+	return next().then(function () {
+		DLRPage.write(TF_TRY_KEY, { m: tr });
+		return [filled, want.length];
+	});
+}
+// (teamFill, waited for at most ms: what is not done by then lands for the next ask)
+function teamFillFor(acc, hist, ms) {
+	return Promise.race([teamFill(acc, hist).catch(function () { return [0, 0]; }), new Promise(function (r) { setTimeout(function () { r(null); }, ms); })]);
+}
+
 // (build 115) a kept scoreboard is dropped for this account once deadlock-api has the match with its items and its
 // damage / healing (bot matches often have neither there, so those stay); the match goes when no player is left
 function sbPrune(acc, hist) {
@@ -852,6 +904,13 @@ var jobs = {
 				if (!noNat && DLRPV.natives(acc).length) return { d: [], stale: false, failed: true, natOnly: true };
 				throw e;
 			}).then(function (h0) {
+				// (1.73: on the Vanilla filters, kept scoreboards without teams get them from deadlock-api first, up to 6 s)
+				if (!f.van) return h0;
+				return teamFillFor(acc, h0.d, 6000).then(function (r) {
+					if (r && r[1]) job.send({ k: "tf", n: r[0], m: r[1] }, 0);
+					return h0;
+				});
+			}).then(function (h0) {
 				// (1.64: the Matches tab's Vanilla line: [loaded, not loaded] game-only matches of this filter)
 				var vnc = null;
 				if (f.van) { try { vnc = DLRPV.vanCounts(acc, h0.d || [], sbKept(), kdaFor(acc, vkda), f); } catch (x) { vnc = null; } }
@@ -992,7 +1051,11 @@ var jobs = {
 				});
 			}, fail);
 		} else if (part === "mates") {
-			DLRPV.mates(acc, P.get("side") === "vs" ? "vs" : "with", P.get("season") || "all", P.get("src") === "van" ? sbKept() : null).then(function (r) {
+			// (1.73: on Vanilla, kept scoreboards without teams get them from deadlock-api first, up to 6 s)
+			var vanM = P.get("src") === "van";
+			(vanM ? DLRPV.history(acc).then(function (h) { return teamFillFor(acc, h.d, 6000); }, function () { return null; }) : Promise.resolve(null)).then(function () {
+				return DLRPV.mates(acc, P.get("side") === "vs" ? "vs" : "with", P.get("season") || "all", vanM ? sbKept() : null);
+			}).then(function (r) {
 				job.send({ k: "msum", s: r.s || null, b: r.b || null, vn: r.vn || null }, 0);
 				job.sendList("mates", r.r, 1);
 			}, fail);
