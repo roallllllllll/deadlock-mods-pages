@@ -1460,7 +1460,7 @@ var DLRPV = (function () {
 					// (then my kills, deaths, assists in the party games and in the solo games: s[4..6], s[7..9]; then how many
 					// of each have them: s[10], s[11])
 					s.push(pk[0], pk[1], pk[2], r1d(sk[0]), r1d(sk[1]), r1d(sk[2]), pk[3], sk[3], en[0], r1d(en[1]), r1d(en[2]), r1d(en[3]));
-					// PROBE (1.60 rebuild 7, user 2026-12-09): why Solo + In a party (529) is below the header's matches (616),
+					// PROBE (1.60 rebuild 7, user 2026-12-09): why Solo + In a party is below the header's matches,
 					// and which modes deadlock-api's own rows have. vn[4]: a text the game logs
 					if (vn) try { vn[4] = mtParts(acc, r[1].d, sbx, r0, s[0] + s[2]) + " | loaded in cards: " + ld[0] + " party, " + ld[1] + " solo" + ldWho();
 					// (PROBE 1.62: who each loaded match went to: listed mates on my team, by name, with how many)
