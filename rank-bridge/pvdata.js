@@ -1273,7 +1273,7 @@ var DLRPV = (function () {
 		var nsb = 0;
 		Object.keys(sb || {}).forEach(function (id) { var p = sb[id] && sb[id].p && sb[id].p[acc]; if (Array.isArray(p) && p[9]) nsb++; });
 		// (Teammates' API / Vanilla box: sb only with Vanilla; null = deadlock-api's matches alone)
-		var key = "dlr_pv_mt15_" + acc + "_" + side + "_" + season + "_" + (sb ? "v" + nsb : "a");
+		var key = "dlr_pv_mt16_" + acc + "_" + side + "_" + season + "_" + (sb ? "v" + nsb : "a");
 		return cached(key, 15 * MIN, function () { return loadMates(acc, side, season, sb); }).then(function (d) {
 			// (names missing: the next look asks again rather than keep account numbers for a quarter of an hour)
 			if (d && d.miss) try { localStorage.setItem(key, JSON.stringify({ d: d, at: Date.now() - 14 * MIN })); } catch (x) { }
@@ -1379,9 +1379,11 @@ var DLRPV = (function () {
 				if (side === "with") {
 					var r0 = seasonRange(season), party = {};
 					list.forEach(function (x) { x[3].forEach(function (id) { party[id] = 1; }); });
-					var s = [0, 0, 0, 0], pk = [0, 0, 0, 0], sk = [0, 0, 0, 0];
+					var s = [0, 0, 0, 0], pk = [0, 0, 0, 0], sk = [0, 0, 0, 0], ld = [0, 0];
 					mh.forEach(function (m) {
 						if (!counted(m) || (r0 && (m[M.t] < r0[0] || (r0[1] && m[M.t] >= r0[1])))) return;
+						// (PROBE 1.62: loaded game-only matches (M.nat 2) by card: ld = [In a party, Solo])
+						if (m[M.nat] === 2) ld[party[m[M.id]] ? 0 : 1]++;
 						if (party[m[M.id]]) {
 							s[0]++; s[1] += m[M.win];
 							if (m[M.nat] !== 1) { pk[0] += m[M.k] || 0; pk[1] += m[M.d] || 0; pk[2] += m[M.a] || 0; pk[3]++; }
@@ -1410,7 +1412,18 @@ var DLRPV = (function () {
 					s.push(pk[0], pk[1], pk[2], r1d(sk[0]), r1d(sk[1]), r1d(sk[2]), pk[3], sk[3], en[0], r1d(en[1]), r1d(en[2]), r1d(en[3]));
 					// PROBE (1.60 rebuild 7, user 2026-12-09): why Solo + In a party (529) is below the header's matches (616),
 					// and which modes deadlock-api's own rows have. vn[4]: a text the game logs
-					if (vn) try { vn[4] = mtParts(acc, r[1].d, sbx, r0, s[0] + s[2]); } catch (x) { vn[4] = "parts failed: " + x; }
+					if (vn) try { vn[4] = mtParts(acc, r[1].d, sbx, r0, s[0] + s[2]) + " | loaded in cards: " + ld[0] + " party, " + ld[1] + " solo" + ldWho();
+					// (PROBE 1.62: who each loaded match went to: listed mates on my team, by name, with how many)
+					function ldWho() {
+						var ids = {}, c = {};
+						list.forEach(function (x) { ids[x[0]] = 1; });
+						sbx.forEach(function (z) {
+							if (!counted(z[0]) || (r0 && (z[0][M.t] < r0[0] || (r0[1] && z[0][M.t] >= r0[1])))) return;
+							z[1].forEach(function (id) { if (ids[id]) { var n = ((by[id] || {}).n || String(id)).slice(0, 32); c[n] = (c[n] || 0) + 1; } });
+						});
+						var ks = Object.keys(c);
+						return ks.length ? " (to " + ks.map(function (n) { return n + " x" + c[n]; }).join(", ") + ")" : " (to no listed mate)";
+					} } catch (x) { vn[4] = "parts failed: " + x; }
 					out.s = s;
 					// Duo Score (build 149, user's brief: "who do I play best with"), in win-% points: +6 = about 6% more wins
 					// with them than expected. Win part + play part, both scaled down for few games; recent games count more.
