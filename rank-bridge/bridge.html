@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=83770f3df8"></script><script src="playstyle.js?v=35b1800f2a"></script><script src="pvdata.js?v=87e7d66c99"></script><script>
+<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=83770f3df8"></script><script src="playstyle.js?v=35b1800f2a"></script><script src="pvdata.js?v=54337c0257"></script><script>
 // Bridge page of the Deadlock rank mod, opened by the game in a hidden HTML panel (the game's HTML panels only open
 // http(s) pages, so it is hosted on GitHub Pages):
 //   bridge.html#job=<profile|ranks|allbadges|party>&p=<title prefix>&q=<request id>&acc=<account>|accs=<accounts>|f=..&e=..
@@ -560,7 +560,9 @@ function friendGroups(profiles, sides, extra) {
 // already knew (pvdata.js loadMates): then the plain same-team list, keeping mates met at least PH_FALLBACK times (the
 // Teammates tab's rule; a stranger lands on your team that often only by queueing with you). New key prefix: the 1.34
 // lists kept [] for those accounts for 6 h
-var PH_PREFIX = "dlr_ph2_", PH_KEEP_MS = 6 * 3600 * 1000, PH_MIN = 2, PH_AT_ONCE = 3, PH_FALLBACK = 5;
+// build 153: one party game together on record is enough (user, 2026-12-09; was 2). New key prefix: the 1.52 lists
+// were asked with 2
+var PH_PREFIX = "dlr_ph3_", PH_KEEP_MS = 6 * 3600 * 1000, PH_MIN = 1, PH_AT_ONCE = 3, PH_FALLBACK = 5;
 function partyMates(a) {
 	try {
 		var c = JSON.parse(localStorage.getItem(PH_PREFIX + a) || "null");
@@ -812,7 +814,12 @@ var jobs = {
 		DLRPage.loadSeasons();
 		if (part === "mh") {
 			var f = { hero: Number(P.get("hero")) || 0, mode: P.get("mode") || "", res: P.get("res") || "", season: Number(P.get("season")) || 0,
-				day: /^\d{8}$/.test(P.get("day") || "") ? P.get("day") : "", sort: P.get("sort") || "", dir: Number(P.get("dir")) === -1 ? -1 : 1 };
+				day: /^\d{8}$/.test(P.get("day") || "") ? P.get("day") : "", sort: P.get("sort") || "", dir: Number(P.get("dir")) === -1 ? -1 : 1,
+				van: P.get("van") === "1" ? 1 : 0 };
+			// (build 153, van=1: "Vanilla only": the game-only matches whose K/D/A is known (kept, kept scoreboards, kda: the
+			// mod's) are laid on first and so left out)
+			var vkda = null;
+			if (f.van) { try { vkda = JSON.parse(P.get("kda") || "null"); } catch (x) { vkda = null; } }
 			var from = Math.max(0, Number(P.get("from")) || 0), n = Math.max(1, Math.min(60, Number(P.get("n")) || 30));
 			// the game's own matches the mod sends (nat): kept, and in the history wherever deadlock-api lacks them; with
 			// deadlock-api out of reach, the history is those alone
@@ -842,10 +849,11 @@ var jobs = {
 				throw e;
 			}).then(function (h0) {
 				function emit(d, stage, fin) {
-					var sel = DLRPV.sortMatches(acc, DLRPV.matches(d, f), f), st = DLRPV.streaks(d), saved = stored(acc);
+					var dv = f.van ? DLRPV.withKda(d, kdaFor(acc, vkda)) : d;
+					var sel = DLRPV.sortMatches(acc, DLRPV.matches(dv, f), f), st = DLRPV.streaks(d), saved = stored(acc);
 					if (/^(hdmg|odmg|heal)$/.test(f.sort)) DLRPV.fillStats(acc, sel);
 					// (the calendar's days: the matches of the same filters on any day)
-					var dc = DLRPV.dayCounts(f.day ? DLRPV.matches(d, { hero: f.hero, mode: f.mode, res: f.res, season: f.season }) : sel);
+					var dc = DLRPV.dayCounts(f.day ? DLRPV.matches(dv, { hero: f.hero, mode: f.mode, res: f.res, season: f.season, van: f.van }) : sel);
 					// (the calendar's days go after it in messages of their own: with them in it, a long history made it
 					// longer than a page title carries, and the game never saw it)
 					var sm = { k: "sum", d: DLRPV.summary(d, saved && saved.g, f), stale: h0.stale ? 1 : 0, total: sel.length, dcs: 1 };

@@ -399,6 +399,8 @@ var DLRPV = (function () {
 		return list.filter(function (m) {
 			if (day && (m[M.t] < day[0] || m[M.t] >= day[1])) return false;
 			if (f.hero && m[M.hero] !== f.hero) return false;
+			// (build 153, van: game-only matches whose K/D/A nobody has: run withKda first, so read ones are M.nat 2)
+			if (f.van && m[M.nat] !== 1) return false;
 			if (f.mode === "ranked" && m[M.mode] !== 4) return false;
 			if (f.mode === "unranked" && !(m[M.mode] === 1 && m[M.gmode] === 1)) return false;
 			if (f.mode === "other" && (m[M.mode] === 4 || (m[M.mode] === 1 && m[M.gmode] === 1))) return false;
