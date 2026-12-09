@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=83770f3df8"></script><script src="playstyle.js?v=35b1800f2a"></script><script src="pvdata.js?v=585681d26c"></script><script>
+<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=83770f3df8"></script><script src="playstyle.js?v=35b1800f2a"></script><script src="pvdata.js?v=60c56861df"></script><script>
 // Bridge page of the Deadlock rank mod, opened by the game in a hidden HTML panel (the game's HTML panels only open
 // http(s) pages, so it is hosted on GitHub Pages):
 //   bridge.html#job=<profile|ranks|allbadges|party>&p=<title prefix>&q=<request id>&acc=<account>|accs=<accounts>|f=..&e=..
@@ -28,6 +28,54 @@ var SB_KEY = "dlr_pv_sb", SB_MAX = 300;
 function sbKept() {
 	var e = DLRPage.read(SB_KEY, 365 * 864e5);
 	return (e && e.m) || {};
+}
+
+// build 151: the K/D/A of every player in every scoreboard the mod read (and the game's Ranked page list, sent with the
+// heroes ask), kept apart from the scoreboards: those are pruned once deadlock-api has the match and capped at SB_MAX,
+// but the Vanilla deaths need the game-only matches' real deaths for good. { m: { acc: { t: ms, d: { match id: [k, d,
+// a] } } } }, newest KDA_PER matches a player, players kept the longest ago dropped past KDA_ALL matches in all
+var KDA_KEY = "dlr_pv_kda", KDA_PER = 1500, KDA_ALL = 20000;
+function kdaKept() {
+	var e = DLRPage.read(KDA_KEY, 3650 * 864e5);
+	return (e && e.m) || {};
+}
+// add: { acc: { match id: [k, d, a, ...] } }. Returns how many entries changed
+function kdaAdd(add) {
+	var kept = kdaKept(), n = 0;
+	Object.keys(add || {}).forEach(function (acc) {
+		var by = add[acc];
+		if (!/^\d+$/.test(acc) || !by) return;
+		var e = kept[acc] || (kept[acc] = { t: 0, d: {} }), c = 0;
+		Object.keys(by).forEach(function (id) {
+			var v = by[id];
+			if (!/^\d+$/.test(id) || !Array.isArray(v) || v.length < 3) return;
+			var z = [0, 1, 2].map(function (i) { return Math.max(0, Math.round(Number(v[i]) || 0)); });
+			if (JSON.stringify(e.d[id]) !== JSON.stringify(z)) { e.d[id] = z; c++; }
+		});
+		if (!c) return;
+		n += c; e.t = Date.now();
+		var ids = Object.keys(e.d);
+		if (ids.length > KDA_PER) ids.sort(function (x, y) { return Number(x) - Number(y); }).slice(0, ids.length - KDA_PER).forEach(function (id) { delete e.d[id]; });
+	});
+	if (!n) return 0;
+	var accs = Object.keys(kept).sort(function (x, y) { return (kept[y].t || 0) - (kept[x].t || 0); }), tot = 0;
+	accs.forEach(function (a) {
+		var k = Object.keys(kept[a].d).length;
+		if (tot + k > KDA_ALL) delete kept[a]; else tot += k;
+	});
+	DLRPage.write(KDA_KEY, { m: kept });
+	return n;
+}
+// one player's known K/D/A { match id: [k, d, a] }: the kept ones, the kept scoreboards, then extra (the game's ask)
+function kdaFor(acc, extra) {
+	var o = {}, e = kdaKept()[acc], sb = sbKept();
+	if (e && e.d) Object.keys(e.d).forEach(function (id) { o[id] = e.d[id]; });
+	Object.keys(sb).forEach(function (id) {
+		var p = sb[id] && sb[id].p && sb[id].p[acc];
+		if (Array.isArray(p) && p.length >= 3) o[id] = [p[0], p[1], p[2]];
+	});
+	Object.keys(extra || {}).forEach(function (id) { if (Array.isArray(extra[id]) && extra[id].length >= 3) o[id] = extra[id]; });
+	return o;
 }
 
 // (build 115) a kept scoreboard is dropped for this account once deadlock-api has the match with its items and its
@@ -557,6 +605,7 @@ function partyHistory(sides) {
 function clearSaved() {
 	var n = 0;
 	try { if (localStorage.getItem(SB_KEY) !== null) n++; localStorage.removeItem(SB_KEY); } catch (x) { }
+	try { localStorage.removeItem(KDA_KEY); } catch (x) { }
 	try { localStorage.setItem(SBCLR_KEY, String(Date.now())); } catch (x) { }
 	return n;
 }
@@ -884,6 +933,14 @@ var jobs = {
 			var ks = Object.keys(kept);
 			if (ks.length > SB_MAX) ks.sort(function (x, y) { return (kept[x].t || 0) - (kept[y].t || 0); }).slice(0, ks.length - SB_MAX).forEach(function (k) { delete kept[k]; });
 			if (n) DLRPage.write(SB_KEY, { m: kept });
+			// (build 151: every player's K/D/A also kept apart, for the Vanilla deaths)
+			var kd = {};
+			Object.keys(add || {}).forEach(function (id) {
+				var e = add[id];
+				if (!/^\d+$/.test(id) || !e || !e.p) return;
+				Object.keys(e.p).forEach(function (a) { if (Array.isArray(e.p[a])) (kd[a] || (kd[a] = {}))[id] = e.p[a]; });
+			});
+			kdaAdd(kd);
 			job.send({ k: "done", n: n }, 1);
 		} else if (part === "items") {
 			// the shop's cards of some items (part=items&lang=&ids=)
@@ -891,9 +948,14 @@ var jobs = {
 			DLRPV.itemCards(P.get("lang") || "", iids).then(function (out) { job.sendMap("it", out, 1); }, fail);
 		} else if (part === "heroes") {
 			DLRPV.heroStats(acc, P.get("season") || "all", P.get("mode") || "").then(function (rows) {
-				// (all seasons, all modes: the death model for the Vanilla Stats KDA goes first, kind "dm": pvdata.js deathModel)
+				// (all seasons, all modes: the death model for the Vanilla Stats KDA goes first, kind "dm": pvdata.js deathModel.
+				// Build 151: the game-only matches with the K/D/A the mod read (kept here, plus kda: the game's newest) count
+				// with their real deaths)
 				if (!P.get("mode") && (P.get("season") || "all") === "all") {
-					return DLRPV.history(acc, false).then(function (h) { return DLRPV.deathModel(DLRPV.withNatives(acc, h.d)); }, function () { return null; }).then(function (dm) {
+					var hk = null;
+					try { hk = JSON.parse(P.get("kda") || "null"); } catch (x) { hk = null; }
+					if (hk) { var ha = {}; ha[acc] = hk; kdaAdd(ha); }
+					return DLRPV.history(acc, false).then(function (h) { return DLRPV.deathModel(DLRPV.withKda(DLRPV.withNatives(acc, h.d), kdaFor(acc)), rows); }, function () { return null; }).then(function (dm) {
 						if (dm) job.send({ k: "dm", d: dm }, 0);
 						job.sendList("heroes", rows.map(function (x) { return x.slice(0, 10); }), 1);
 					});
@@ -947,7 +1009,7 @@ var jobs = {
 			var sh = Number(P.get("hero")) || 0, van = P.get("src") === "van", kda = null;
 			try { kda = JSON.parse(P.get("kda") || "null"); } catch (x) { kda = null; }
 			DLRPV.history(acc, false).then(function (h) {
-				var L = van ? DLRPV.withKda(DLRPV.withNatives(acc, h.d), kda) : h.d;
+				var L = van ? DLRPV.withKda(DLRPV.withNatives(acc, h.d), kdaFor(acc, kda)) : h.d;
 				job.send({ k: "best", d: DLRPV.best(L, { hero: sh }) }, 0);
 				// (the records and habits cards under them: kinds "rc" and "hb", pvdata.js records / habits)
 				job.send({ k: "rc", d: DLRPV.records(L, { hero: sh }) }, 0);

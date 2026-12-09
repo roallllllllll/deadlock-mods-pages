@@ -1061,42 +1061,61 @@ var DLRPV = (function () {
 	}
 
 	// The death model for the Vanilla Stats KDA (the game shows no deaths): per hero, from deadlock-api's history,
-	// deaths and games and seconds split by win / loss, then the game's own matches deadlock-api lacks (M.nat) with
-	// their deaths estimated from that hero's deaths a minute in wins (or in losses), shrunk towards the player's
-	// all-hero rate by DM_PRIOR games. { h: { hero: [win deaths, win games, loss deaths, loss games, win secs,
-	// loss secs, nat games, nat wins, nat est. deaths ×10, kills + assists of the deadlock-api games] }, a: [the same,
-	// all heroes] } (normal games: counted = unranked / ranked / placement, the modes the game's own Matches count
-	// counts: no Street Brawl, no bots). The history has more of them than hero-stats (442 vs 362 on one account), so
-	// the game side takes its deaths from here when it knows more games (dlr_pv.js heroRows).
+	// deaths and games and seconds split by win / loss, then the game's own matches deadlock-api lacks (M.nat). Those with
+	// the K/D/A the mod read from their scoreboard (withKda: M.nat 2; build 151) count with their real deaths; the rest
+	// (M.nat 1) get theirs estimated from that hero's deaths a minute in wins (or in losses), shrunk towards the
+	// player's all-hero rate by DM_PRIOR games (the real game-only ones help that rate). { h: { hero: [win deaths, win
+	// games, loss deaths, loss games, win secs, loss secs, nat games, nat wins, nat est. deaths ×10, kills + assists of
+	// the deadlock-api games, known nat win games, known nat win deaths, known nat loss games, known nat loss deaths] },
+	// a: [the same, all heroes], c: [hero-stats games (-1 without hs), history normal games, history bot games] }
+	// (normal games: counted = unranked / ranked / placement, the modes the game's own Matches count counts: no Street
+	// Brawl, no bots). The game side takes its base from here whenever the history has the hero's games (dlr_pv.js
+	// estBase, build 151): hero-stats has no mode filter beyond game_mode=normal (bots *unverified*).
 	var DM_PRIOR = 10;
-	function deathModel(list) {
-		var by = {}, all = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], nat = [];
-		function row(h) { return by[h] || (by[h] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]); }
+	function deathModel(list, hs) {
+		var by = {}, all = z14(), nat = [], bots = 0, norm = 0, tr = {}, ta = [0, 0, 0, 0, 0, 0];
+		function z14() { return [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]; }
+		function row(h) { return by[h] || (by[h] = z14()); }
+		// (deaths and seconds of every real normal game, deadlock-api's and the known game-only ones: the rates' base)
+		function learn(m) {
+			var o = m[M.win] ? 0 : 2, t = tr[m[M.hero]] || (tr[m[M.hero]] = [0, 0, 0, 0, 0, 0]);
+			[t, ta].forEach(function (x) { x[o] += m[M.d]; x[o + 1]++; x[4 + o / 2] += m[M.dur] || 0; });
+		}
 		(list || []).forEach(function (m) {
+			if (!m[M.nat] && m[M.gmode] === 1 && m[M.mode] === 3) bots++;
 			if (!counted(m)) return;
+			if (m[M.nat] === 2 && typeof m[M.d] === "number") {
+				var r2 = row(m[M.hero]), o2 = m[M.win] ? 10 : 12;
+				[r2, all].forEach(function (x) { x[o2]++; x[o2 + 1] += m[M.d]; });
+				return learn(m);
+			}
 			if (m[M.nat]) return nat.push(m);
 			if (typeof m[M.d] !== "number") return;
+			norm++;
 			var o = m[M.win] ? 0 : 2, r = row(m[M.hero]);
 			r[o] += m[M.d]; r[o + 1]++; r[4 + o / 2] += m[M.dur] || 0;
 			all[o] += m[M.d]; all[o + 1]++; all[4 + o / 2] += m[M.dur] || 0;
 			var ka = (m[M.k] || 0) + (m[M.a] || 0);
 			r[9] += ka; all[9] += ka;
+			learn(m);
 		});
 		// deaths a second in wins (o 0) or losses (o 2): the hero's, shrunk towards the all-hero rate
-		function rate(r, o) {
-			var as = all[4 + o / 2], ar = as > 0 ? all[o] / as : 0, ag = all[o + 1] ? as / all[o + 1] : 0;
+		function rate(h, o) {
+			var r = tr[h] || [0, 0, 0, 0, 0, 0], as = ta[4 + o / 2], ar = as > 0 ? ta[o] / as : 0, ag = ta[o + 1] ? as / ta[o + 1] : 0;
 			return (r[o] + DM_PRIOR * ag * ar) / Math.max(1, r[4 + o / 2] + DM_PRIOR * ag);
 		}
 		nat.forEach(function (m) {
-			var r = row(m[M.hero]), o = m[M.win] ? 0 : 2, dur = m[M.dur] || (r[o + 1] ? r[4 + o / 2] / r[o + 1] : 0);
-			var e = rate(r, o) * dur;
+			var r = row(m[M.hero]), t = tr[m[M.hero]] || [0, 0, 0, 0, 0, 0], o = m[M.win] ? 0 : 2;
+			var dur = m[M.dur] || (t[o + 1] ? t[4 + o / 2] / t[o + 1] : ta[o + 1] ? ta[4 + o / 2] / ta[o + 1] : 0);
+			var e = rate(m[M.hero], o) * dur;
 			r[6]++; r[7] += m[M.win] ? 1 : 0; r[8] += e;
 			all[6]++; all[7] += m[M.win] ? 1 : 0; all[8] += e;
 		});
-		function fin(r) { return r.slice(0, 8).concat([Math.round(r[8] * 10), r[9]]); }
-		var h = {};
+		function fin(r) { return r.slice(0, 8).concat([Math.round(r[8] * 10)], r.slice(9)); }
+		var h = {}, hsg = 0;
 		Object.keys(by).forEach(function (k) { h[k] = fin(by[k]); });
-		return { h: h, a: fin(all) };
+		(hs || []).forEach(function (x) { hsg += (x && x[1]) || 0; });
+		return { h: h, a: fin(all), c: [hs ? hsg : -1, norm, bots] };
 	}
 
 	// ---------- teammates / opponents ----------
