@@ -557,17 +557,24 @@ var DLRPV = (function () {
 	}
 
 	// Games and win % by mode and the best games, for the stats tab: { md: [[mode code, games, wins]] for ranked (4),
-	// unranked (1, low priority ones in it), Street Brawl (9) and bots (3, 1.66); bg: the BEST_N best games by KDA (kills + assists over deaths,
+	// unranked (1, low priority ones in it), Street Brawl (9) and bots (3, 1.66), then k, d, a, games with K/D/A known; bg: the BEST_N best games by KDA (kills + assists over deaths,
 	// then kills + assists), normal games with kills / deaths / assists known: [match id, hero, k, d, a, win, start,
 	// mode code] }. f.hero: one hero's games only.
 	var BEST_N = 5;
 	function best(list, f) {
-		var hero = f && f.hero, md = { 4: [4, 0, 0], 1: [1, 0, 0], 9: [9, 0, 0], 3: [3, 0, 0] }, pool = [];
+		var hero = f && f.hero, all = 0, md = { 4: [4, 0, 0, 0, 0, 0, 0], 1: [1, 0, 0, 0, 0, 0, 0], 9: [9, 0, 0, 0, 0, 0, 0], 3: [3, 0, 0, 0, 0, 0, 0] }, pool = [];
 		list.forEach(function (m) {
 			if (hero && m[M.hero] !== hero) return;
+			all++;
 			var c = modeCode(m);
 			if (c === 10) c = 1;
-			if (md[c]) { md[c][1]++; md[c][2] += m[M.win]; }
+			// (1.68: [3..5] kills / deaths / assists of the games with them known, [6] how many: the game-only rows nobody
+			// read (M.nat 1) have none, the card estimates them as the mode's average)
+			if (md[c]) {
+				var e = md[c];
+				e[1]++; e[2] += m[M.win];
+				if (m[M.nat] !== 1) { e[3] += m[M.k] || 0; e[4] += m[M.d] || 0; e[5] += m[M.a] || 0; e[6]++; }
+			}
 			// (a game match with the K/D/A the mod saw in its scoreboard (withKda: M.nat 2) counts too)
 			if (counted(m) && m[M.nat] !== 1 && m[M.id] > 0 && (m[M.k] || 0) + (m[M.a] || 0) > 0) pool.push(m);
 		});
@@ -576,6 +583,8 @@ var DLRPV = (function () {
 		function rows(sel) { return sel.slice(0, BEST_N).map(function (m) { return [m[M.id], m[M.hero], m[M.k], m[M.d], m[M.a], m[M.win], m[M.t], modeCode(m)]; }); }
 		// (bgr / bgu: the best ranked / unranked ones)
 		return {
+			// (1.68: n = every mode's games: the Stats tab's Played with API picked)
+			n: all,
 			md: [md[4], md[1], md[9], md[3]],
 			bg: rows(pool),
 			bgr: rows(pool.filter(function (m) { return m[M.mode] === 4; })),
