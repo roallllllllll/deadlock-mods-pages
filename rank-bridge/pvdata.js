@@ -1341,7 +1341,6 @@ var DLRPV = (function () {
 
 	function loadMates(acc, side, season, sb) {
 		var q = rangeQuery(seasonRange(season)) + "&min_matches_played=2";
-		var req = side === "with" ? api("/v1/players/" + acc + "/mate-stats?same_party=true" + q) : api("/v1/players/" + acc + "/enemy-stats?" + q.slice(1));
 		// deadlock-api's party flag is missing for some accounts' matches (same_party=true answers [] for them, while the
 		// same query for a friend lists them): then the plain same-team list is used, and only the Steam friends of this
 		// player, or the ones met at least FALLBACK_MIN times, are kept as the people he plays with (est)
@@ -1350,13 +1349,22 @@ var DLRPV = (function () {
 			return (list || []).map(function (x) { return [side === "with" ? x.mate_id : x.enemy_id, x.matches_played, x.wins || 0, x.matches || []]; })
 				.sort(function (a, b) { return b[1] - a[1]; });
 		}
-		var load = req.then(function (list) {
-			var rows = rowsOf(list);
-			if (side !== "with" || rows.length) return rows.slice(0, 60);
-			return api("/v1/players/" + acc + "/mate-stats?" + q.slice(1)).then(function (all) {
-				est = 1;
-				return rowsOf(all).slice(0, 60);
+		// (1.75: deadlock-api's list is kept under a key of its own, without the kept-scoreboard count: a newly saved
+		// scoreboard only redoes the merge below, and a failed ask (429 hold, network) falls back to the kept list.
+		// Before, each new scoreboard made a new key, so a failure had nothing to fall back to: "Could not load")
+		var load = cached("dlr_pv_mtl1_" + acc + "_" + side + "_" + season, 15 * MIN, function () {
+			var req = side === "with" ? api("/v1/players/" + acc + "/mate-stats?same_party=true" + q) : api("/v1/players/" + acc + "/enemy-stats?" + q.slice(1));
+			return req.then(function (list) {
+				var rows = rowsOf(list);
+				if (side !== "with" || rows.length) return { r: rows.slice(0, 60), est: 0 };
+				return api("/v1/players/" + acc + "/mate-stats?" + q.slice(1)).then(function (all) {
+					return { r: rowsOf(all).slice(0, 60), est: 1 };
+				});
 			});
+		}).then(function (c) {
+			est = c.est;
+			// (copies: the merge below replaces rows, never edits the kept ones)
+			return c.r.map(function (x) { return [x[0], x[1], x[2], (x[3] || []).slice()]; });
 		});
 		return Promise.all([load, history(acc, false).catch(function () { return { d: [] }; })]).then(function (r) {
 			var list = r[0], mh = r[1].d, startOf = {}, byId = {};

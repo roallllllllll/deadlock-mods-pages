@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=83770f3df8"></script><script src="playstyle.js?v=35b1800f2a"></script><script src="pvdata.js?v=03e1480bbd"></script><script>
+<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=83770f3df8"></script><script src="playstyle.js?v=35b1800f2a"></script><script src="pvdata.js?v=064e213b79"></script><script>
 // Bridge page of the Deadlock rank mod, opened by the game in a hidden HTML panel (the game's HTML panels only open
 // http(s) pages, so it is hosted on GitHub Pages):
 //   bridge.html#job=<profile|ranks|allbadges|party>&p=<title prefix>&q=<request id>&acc=<account>|accs=<accounts>|f=..&e=..
@@ -879,7 +879,7 @@ var jobs = {
 			// mod's) are laid on first and so left out)
 			var vkda = null;
 			if (f.van) { try { vkda = JSON.parse(P.get("kda") || "null"); } catch (x) { vkda = null; } }
-			var from = Math.max(0, Number(P.get("from")) || 0), n = Math.max(1, Math.min(60, Number(P.get("n")) || 30));
+			var from = Math.max(0, Number(P.get("from")) || 0), n = Math.max(1, Math.min(300, Number(P.get("n")) || 30)); // (1.75: 300, was 60: the Matches tab re-asks every row shown)
 			// the game's own matches the mod sends (nat): kept, and in the history wherever deadlock-api lacks them; with
 			// deadlock-api out of reach, the history is those alone
 			var nat = null;
