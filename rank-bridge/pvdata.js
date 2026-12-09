@@ -1179,16 +1179,53 @@ var DLRPV = (function () {
 	// DUO_MIN games or more; else null), how many of those games have kills / deaths / assists (not the game's own rows)]], s: [party games, party wins, solo games, solo wins, party k, d, a, solo k, d, a, party / solo games with
 	// k, d, a] (side "with") , b: [name, games, wins]
 	// best duo }
-	function mates(acc, side, season) {
-		var key = "dlr_pv_mt11_" + acc + "_" + side + "_" + season;
-		return cached(key, 15 * MIN, function () { return loadMates(acc, side, season); }).then(function (d) {
+	// build 160 (user 2026-12-09): game-only matches (deadlock-api lacks them) whose scoreboard the mod read with the
+	// players' teams (sb: the bridge's kept scoreboards, p[acc][9] = team 1 / 2) count on the Teammates tab: for each
+	// listed mate on the profile's team (games, wins, K/D/A, duo score) and in "In a party" when one was there, else
+	// "Solo". The match's result and mode come from the game's own row (withNatives), joined by id or else by start
+	// (3 min) and length (3 s). Returns [[match row with the read K/D/A (M.nat 2, id = the match id), [mate ids]]]
+	function sbGames(acc, mh, sb) {
+		var out = [], apiIds = {}, byId = {}, noId = [];
+		if (!sb) return out;
+		mh.forEach(function (m) { if (m[M.id] > 0 && !m[M.nat]) apiIds[m[M.id]] = 1; });
+		withNatives(acc, mh).forEach(function (m) {
+			if (m[M.nat] !== 1) return;
+			if (m[M.id] > 0) byId[m[M.id]] = m; else noId.push(m);
+		});
+		Object.keys(sb).forEach(function (id) {
+			var e = sb[id], me = e && e.p && e.p[acc];
+			if (!/^\d+$/.test(id) || apiIds[id] || !Array.isArray(me) || !me[9]) return;
+			var m = byId[id];
+			if (!m && e.st > 15e8 && e.dur > 0) {
+				var bi = -1, bs = 1e9;
+				noId.forEach(function (n, i) {
+					if (!n || Math.abs(n[M.t] - e.st) > 180 || Math.abs(n[M.dur] - e.dur) > 3) return;
+					var sc = Math.abs(n[M.t] - e.st) / 60 + Math.abs(n[M.dur] - e.dur);
+					if (sc < bs) { bs = sc; bi = i; }
+				});
+				if (bi >= 0) { m = noId[bi]; noId[bi] = null; }
+			}
+			if (!m) return;
+			var c = m.slice();
+			c[M.id] = Number(id); c[M.k] = Number(me[0]) || 0; c[M.d] = Number(me[1]) || 0; c[M.a] = Number(me[2]) || 0; c[M.nat] = 2;
+			var mt = Object.keys(e.p).filter(function (a) { return a !== String(acc) && Array.isArray(e.p[a]) && e.p[a][9] === me[9]; }).map(Number);
+			out.push([c, mt]);
+		});
+		return out;
+	}
+	function mates(acc, side, season, sb) {
+		// (build 160: the key carries how many kept scoreboards have this player's team, so a new one shows at once)
+		var nsb = 0;
+		Object.keys(sb || {}).forEach(function (id) { var p = sb[id] && sb[id].p && sb[id].p[acc]; if (Array.isArray(p) && p[9]) nsb++; });
+		var key = "dlr_pv_mt12_" + acc + "_" + side + "_" + season + "_" + nsb;
+		return cached(key, 15 * MIN, function () { return loadMates(acc, side, season, side === "with" ? sb : null); }).then(function (d) {
 			// (names missing: the next look asks again rather than keep account numbers for a quarter of an hour)
 			if (d && d.miss) try { localStorage.setItem(key, JSON.stringify({ d: d, at: Date.now() - 14 * MIN })); } catch (x) { }
 			return d;
 		});
 	}
 
-	function loadMates(acc, side, season) {
+	function loadMates(acc, side, season, sb) {
 		var q = rangeQuery(seasonRange(season)) + "&min_matches_played=2";
 		var req = side === "with" ? api("/v1/players/" + acc + "/mate-stats?same_party=true" + q) : api("/v1/players/" + acc + "/enemy-stats?" + q.slice(1));
 		// deadlock-api's party flag is missing for some accounts' matches (same_party=true answers [] for them, while the
@@ -1209,13 +1246,16 @@ var DLRPV = (function () {
 		});
 		return Promise.all([load, history(acc, false).catch(function () { return { d: [] }; })]).then(function (r) {
 			var list = r[0], mh = r[1].d, startOf = {}, byId = {};
+			// (build 160: the game-only matches with a read scoreboard and teams join the history here)
+			var sbx = sbGames(acc, mh, sb);
+			if (sbx.length) mh = mh.concat(sbx.map(function (z) { return z[0]; })).sort(function (a, b) { return b[M.t] - a[M.t]; });
 			mh.forEach(function (m) { startOf[m[M.id]] = m[M.t]; byId[m[M.id]] = m; });
 			// (my overall win % over the same time range, for the "with / against them" difference)
 			var r1 = seasonRange(season), all = [0, 0, 0, 0, 0];
 			mh.forEach(function (m) {
 				if (!counted(m) || (r1 && (m[M.t] < r1[0] || (r1[1] && m[M.t] >= r1[1])))) return;
 				all[0]++; all[1] += m[M.win];
-				if (!m[M.nat]) { all[2] += m[M.k] || 0; all[3] += m[M.d] || 0; all[4] += m[M.a] || 0; }
+				if (m[M.nat] !== 1) { all[2] += m[M.k] || 0; all[3] += m[M.d] || 0; all[4] += m[M.a] || 0; }
 			});
 			var ranks = list.length ? api("/v1/players/rank?account_ids=" + list.map(function (x) { return x[0]; }).join(",")).then(function (rl) {
 				// (build 137: an answer without the newest match's rank data keeps the last known badge, bridge.html rankFix)
@@ -1236,6 +1276,17 @@ var DLRPV = (function () {
 				((by[acc] || {}).f || []).forEach(function (id) { friends[id] = 1; });
 				list.forEach(function (x) { if (((by[x[0]] || {}).f || []).indexOf(me) >= 0) friends[x[0]] = 1; });
 				if (est) list = list.filter(function (x) { return friends[x[0]] || x[1] >= FALLBACK_MIN; });
+				// (build 160: each listed mate's games also get the game-only ones where they were on this player's team)
+				if (sbx.length) list = list.map(function (x) {
+					var add = sbx.filter(function (z) {
+						var m = z[0];
+						return z[1].indexOf(Number(x[0])) >= 0 && counted(m) && !(r1 && (m[M.t] < r1[0] || (r1[1] && m[M.t] >= r1[1])));
+					});
+					if (!add.length) return x;
+					var w = 0;
+					add.forEach(function (z) { w += z[0][M.win] ? 1 : 0; });
+					return [x[0], x[1] + add.length, x[2] + w, x[3].concat(add.map(function (z) { return z[0][M.id]; }))];
+				});
 				// (build 149: ranked points together: the rank line's points (deadlock-api's, kept, or the season's rules),
 				// placements left out)
 				var RF = null;
@@ -1246,7 +1297,7 @@ var DLRPV = (function () {
 					var mine = x[3].map(function (id) { return byId[id]; }).filter(Boolean).sort(function (a, b) { return b[M.t] - a[M.t]; });
 					var k = 0, d = 0, a = 0, kn = 0, heroes = {}, top = 0;
 					mine.forEach(function (m) {
-						if (!m[M.nat]) { k += m[M.k] || 0; d += m[M.d] || 0; a += m[M.a] || 0; kn++; }
+						if (m[M.nat] !== 1) { k += m[M.k] || 0; d += m[M.d] || 0; a += m[M.a] || 0; kn++; }
 						heroes[m[M.hero]] = (heroes[m[M.hero]] || 0) + 1;
 						if (!top || heroes[m[M.hero]] > heroes[top]) top = m[M.hero];
 					});
@@ -1272,10 +1323,10 @@ var DLRPV = (function () {
 						if (!counted(m) || (r0 && (m[M.t] < r0[0] || (r0[1] && m[M.t] >= r0[1])))) return;
 						if (party[m[M.id]]) {
 							s[0]++; s[1] += m[M.win];
-							if (!m[M.nat]) { pk[0] += m[M.k] || 0; pk[1] += m[M.d] || 0; pk[2] += m[M.a] || 0; pk[3]++; }
+							if (m[M.nat] !== 1) { pk[0] += m[M.k] || 0; pk[1] += m[M.d] || 0; pk[2] += m[M.a] || 0; pk[3]++; }
 						} else {
 							s[2]++; s[3] += m[M.win];
-							if (!m[M.nat]) { sk[0] += m[M.k] || 0; sk[1] += m[M.d] || 0; sk[2] += m[M.a] || 0; sk[3]++; }
+							if (m[M.nat] !== 1) { sk[0] += m[M.k] || 0; sk[1] += m[M.d] || 0; sk[2] += m[M.a] || 0; sk[3]++; }
 						}
 					});
 					// (then my kills, deaths, assists in the party games and in the solo games: s[4..6], s[7..9]; then how many
@@ -1308,7 +1359,7 @@ var DLRPV = (function () {
 					Object.keys(byHero).forEach(function (h) { byHero[h] = rates(byHero[h]); });
 					// play of one game: 0 = my usual for that hero and result; +0.1 = about 10% better
 					function playOf(m) {
-						if (m[M.nat] || !(m[M.dur] > 60) || !gAll) return null;
+						if (m[M.nat] === 1 || !(m[M.dur] > 60) || !gAll) return null;
 						var hr = byHero[m[M.hero]], gr = gRes[m[M.win] ? 1 : 0] || gAll;
 						var base = hr && hr[3] >= 3 ? hr : gAll;
 						// (the hero's usual, moved by how my numbers change in a win or a loss overall)

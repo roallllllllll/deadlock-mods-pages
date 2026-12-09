@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=83770f3df8"></script><script src="playstyle.js?v=35b1800f2a"></script><script src="pvdata.js?v=54337c0257"></script><script>
+<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=83770f3df8"></script><script src="playstyle.js?v=35b1800f2a"></script><script src="pvdata.js?v=f273e5d64c"></script><script>
 // Bridge page of the Deadlock rank mod, opened by the game in a hidden HTML panel (the game's HTML panels only open
 // http(s) pages, so it is hosted on GitHub Pages):
 //   bridge.html#job=<profile|ranks|allbadges|party>&p=<title prefix>&q=<request id>&acc=<account>|accs=<accounts>|f=..&e=..
@@ -936,6 +936,8 @@ var jobs = {
 					var v = e.p[a];
 					if (!Array.isArray(v)) return;
 					if (!v[8] && pl[a] && pl[a][8]) v = v.slice(), v[8] = pl[a][8];
+					// (build 160: [9] the team, kept from an earlier save like the items)
+					if (!v[9] && pl[a] && pl[a][9]) v = v.slice(), v[9] = pl[a][9];
 					pl[a] = v;
 				});
 				kept[id] = { p: pl, dur: Number(e.dur) || old.dur || 0, t: Number(e.t) || old.t || Date.now(), st: Number(e.st) || old.st || 0 };
@@ -979,7 +981,7 @@ var jobs = {
 				});
 			}, fail);
 		} else if (part === "mates") {
-			DLRPV.mates(acc, P.get("side") === "vs" ? "vs" : "with", P.get("season") || "all").then(function (r) {
+			DLRPV.mates(acc, P.get("side") === "vs" ? "vs" : "with", P.get("season") || "all", sbKept()).then(function (r) {
 				job.send({ k: "msum", s: r.s || null, b: r.b || null }, 0);
 				job.sendList("mates", r.r, 1);
 			}, fail);
