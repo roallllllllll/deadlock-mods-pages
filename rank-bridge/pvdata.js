@@ -1221,6 +1221,8 @@ var DLRPV = (function () {
 		});
 		Object.keys(byId).forEach(function (id) { used["i" + id] || out.left.push(byId[id]); });
 		noId.forEach(function (n) { n && !used["t" + n[M.t]] && out.left.push(n); });
+		// (out.all: every game-only row, bots / Street Brawl / lobbies too, for the line's "not ranked or unranked")
+		out.all = out.left.slice();
 		out.left = out.left.filter(counted);
 		return out;
 	}
@@ -1266,7 +1268,9 @@ var DLRPV = (function () {
 			var r1 = seasonRange(season), all = [0, 0, 0, 0, 0];
 			// (Vanilla: [game-only matches counted, game-only matches without a scoreboard with teams] in the range)
 			var inR1 = function (m) { return !(r1 && (m[M.t] < r1[0] || (r1[1] && m[M.t] >= r1[1]))); };
-			var vn = sb ? [sbx.filter(function (z) { return counted(z[0]) && inR1(z[0]); }).length, sbx.left.filter(inR1).length] : null;
+			// [2]: game-only matches not counted at all (bots, Street Brawl, lobbies...), [3]: the game's rows kept here
+			var vn = sb ? [sbx.filter(function (z) { return counted(z[0]) && inR1(z[0]); }).length, sbx.left.filter(inR1).length,
+				(sbx.all || []).filter(function (m) { return !counted(m) && inR1(m); }).length, natives(acc).length] : null;
 			mh.forEach(function (m) {
 				if (!counted(m) || (r1 && (m[M.t] < r1[0] || (r1[1] && m[M.t] >= r1[1])))) return;
 				all[0]++; all[1] += m[M.win];
