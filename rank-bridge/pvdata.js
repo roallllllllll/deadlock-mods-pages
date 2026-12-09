@@ -1248,12 +1248,32 @@ var DLRPV = (function () {
 			});
 		};
 	}
+	// PROBE (1.60 rebuild 7): Teammates' cards vs the header, by where each row comes from and its mode (modeCode)
+	function mtParts(acc, apiRows, sbx, r0, cards) {
+		var NM = { 4: "ranked", 1: "unranked", 8: "placement", 10: "lowpri", 3: "bots", 2: "lobby", 9: "brawl", 7: "labs", 0: "other" };
+		function inR(m) { return !(r0 && (m[M.t] < r0[0] || (r0[1] && m[M.t] >= r0[1]))); }
+		function by(list) {
+			var o = {}, n = 0, c = 0;
+			list.forEach(function (m) {
+				if (!inR(m)) return;
+				var k = NM[modeCode(m)] || "other";
+				if (!modeCode(m)) k += "(" + m[M.mode] + "/" + m[M.gmode] + ")";
+				o[k] = (o[k] || 0) + 1; n++; counted(m) && c++;
+			});
+			return n + " rows, " + c + " counted {" + Object.keys(o).map(function (k) { return k + " " + o[k]; }).join(", ") + "}";
+		}
+		var api = (apiRows || []).filter(function (m) { return !m[M.nat]; });
+		var hdr = withNatives(acc, apiRows || []), gameOnly = hdr.filter(function (m) { return m[M.nat] === 1; });
+		return "cards " + cards + ", header-style " + hdr.filter(function (m) { return counted(m) && inR(m); }).length +
+			" | api: " + by(api) + " | game-only: " + by(gameOnly) + " | read with teams " + sbx.filter(function (z) { return counted(z[0]) && inR(z[0]); }).length +
+			", not yet " + sbx.left.filter(inR).length + ", range " + (r0 ? r0[0] + "-" + (r0[1] || "now") : "all");
+	}
 	function mates(acc, side, season, sb) {
 		// (build 160: the key carries how many kept scoreboards have this player's team, so a new one shows at once)
 		var nsb = 0;
 		Object.keys(sb || {}).forEach(function (id) { var p = sb[id] && sb[id].p && sb[id].p[acc]; if (Array.isArray(p) && p[9]) nsb++; });
 		// (Teammates' API / Vanilla box: sb only with Vanilla; null = deadlock-api's matches alone)
-		var key = "dlr_pv_mt14_" + acc + "_" + side + "_" + season + "_" + (sb ? "v" + nsb : "a");
+		var key = "dlr_pv_mt15_" + acc + "_" + side + "_" + season + "_" + (sb ? "v" + nsb : "a");
 		return cached(key, 15 * MIN, function () { return loadMates(acc, side, season, sb); }).then(function (d) {
 			// (names missing: the next look asks again rather than keep account numbers for a quarter of an hour)
 			if (d && d.miss) try { localStorage.setItem(key, JSON.stringify({ d: d, at: Date.now() - 14 * MIN })); } catch (x) { }
@@ -1388,6 +1408,9 @@ var DLRPV = (function () {
 					// (then my kills, deaths, assists in the party games and in the solo games: s[4..6], s[7..9]; then how many
 					// of each have them: s[10], s[11])
 					s.push(pk[0], pk[1], pk[2], r1d(sk[0]), r1d(sk[1]), r1d(sk[2]), pk[3], sk[3], en[0], r1d(en[1]), r1d(en[2]), r1d(en[3]));
+					// PROBE (1.60 rebuild 7, user 2026-12-09): why Solo + In a party (529) is below the header's matches (616),
+					// and which modes deadlock-api's own rows have. vn[4]: a text the game logs
+					if (vn) try { vn[4] = mtParts(acc, r[1].d, sbx, r0, s[0] + s[2]); } catch (x) { vn[4] = "parts failed: " + x; }
 					out.s = s;
 					// Duo Score (build 149, user's brief: "who do I play best with"), in win-% points: +6 = about 6% more wins
 					// with them than expected. Win part + play part, both scaled down for few games; recent games count more.
