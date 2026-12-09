@@ -8,10 +8,19 @@ var DLRPV = (function () {
 	// deadlock-api: one 429 cooldown for the page's requests ("pv"), and one more try a moment later on a network / 5xx
 	// failure
 	// (fresh: past the browser's own cache of the answer, which deadlock-api lets it keep 5 minutes)
+	// (1.76: each route has its own 429 hold, family "pv:<route>" (numbers and query left out): with one shared "pv" family a
+	// 429 on one route (1.75 test: mate-stats, ~23 min) refused every other deadlock-api ask of the profile too. The
+	// rejection names the route, so the game's log says which one)
+	function apiFamily(path) {
+		return "pv:" + String(path).split("?")[0].replace(/\/\d+(?=\/|$)/g, "/#");
+	}
 	function api(path, fresh) {
-		return DLRPage.get(path, "pv", fresh).catch(function (e) {
+		var fam = apiFamily(path);
+		return DLRPage.get(path, fam, fresh).catch(function (e) {
+			return Promise.reject(String(e) + " (" + fam.slice(3) + ")");
+		}).catch(function (e) {
 			if (/429|cooldown|HTTP 4\d\d/.test(String(e))) return Promise.reject(e);
-			return new Promise(function (r) { setTimeout(r, 1200); }).then(function () { return DLRPage.get(path, "pv", fresh); });
+			return new Promise(function (r) { setTimeout(r, 1200); }).then(function () { return DLRPage.get(path, fam, fresh); });
 		});
 	}
 
