@@ -478,7 +478,11 @@ function cfgObj(k, v) {
 		    }
 		    (hs[hid] = zz), hn++;
 		  });
-		  r.push(hs), (o[x] = r), n++;
+		  // (1.68: [7] = the header's ranked + unranked [games, wins] (keepVan hdrN), kept when sane; 1.66-1.67 dropped it
+		  // here, so every save looked new and the card lost it)
+		  var h7 = Array.isArray(e[7]) ? [Math.round(Number(e[7][0])), Math.round(Number(e[7][1]))] : null;
+		  h7 && !(h7[0] > 0 && h7[1] >= 0 && h7[1] <= h7[0]) && (h7 = null);
+		  r.push(hs), r.push(h7), (o[x] = r), n++;
 		});
 		return n ? o : null;
 	}
