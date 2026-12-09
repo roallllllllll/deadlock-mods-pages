@@ -572,12 +572,15 @@ var DLRPV = (function () {
 	// mode code] }. f.hero: one hero's games only.
 	var BEST_N = 5;
 	function best(list, f) {
-		var hero = f && f.hero, all = 0, md = { 4: [4, 0, 0, 0, 0, 0, 0], 1: [1, 0, 0, 0, 0, 0, 0], 9: [9, 0, 0, 0, 0, 0, 0], 3: [3, 0, 0, 0, 0, 0, 0] }, pool = [];
+		var hero = f && f.hero, all = 0, md = { 4: [4, 0, 0, 0, 0, 0, 0], 1: [1, 0, 0, 0, 0, 0, 0], 9: [9, 0, 0, 0, 0, 0, 0], 3: [3, 0, 0, 0, 0, 0, 0] }, pool = [], ph = {};
 		list.forEach(function (m) {
 			if (hero && m[M.hero] !== hero) return;
 			all++;
 			var c = modeCode(m);
 			if (c === 10) c = 1;
+			// (PROBE 1.80: every hero's rows [all, in a mode card, other modes (code: count)], to compare with the game's own
+			// per-hero count (user 2026-12-09: Billy's mode cards added up to 24 of the game's 43))
+			if (!hero) { var p0 = ph[m[M.hero]] || (ph[m[M.hero]] = [0, 0, {}]); p0[0]++; md[c] ? p0[1]++ : (p0[2][c] = (p0[2][c] || 0) + 1); }
 			// (1.68: [3..5] kills / deaths / assists of the games with them known, [6] how many: the game-only rows nobody
 			// read (M.nat 1) have none, the card estimates them as the mode's average)
 			if (md[c]) {
@@ -595,6 +598,7 @@ var DLRPV = (function () {
 		return {
 			// (1.68: n = every mode's games: the Stats tab's Played with API picked)
 			n: all,
+			ph: hero ? null : ph,
 			md: [md[4], md[1], md[9], md[3]],
 			bg: rows(pool),
 			bgr: rows(pool.filter(function (m) { return m[M.mode] === 4; })),
@@ -1233,6 +1237,12 @@ var DLRPV = (function () {
 	// "Solo". The match's result and mode come from the game's own row (withNatives), joined by id or else by start
 	// (3 min) and length (3 s). Returns [[match row with the read K/D/A (M.nat 2, id = the match id), [mate ids],
 	// [enemy ids]]]; out.left = the game's own counted rows with no such scoreboard (Vanilla's "not counted yet")
+	// (1.80, user 2026-12-09) game-only matches the game can't load (its "Failed to download the match metadata file"):
+	// { "i<match id>": 1 }, set by the bridge from what the mod saw (dlr_postgame errLog). Not "not loaded" any more
+	// (the Vanilla lines), their rows say so ([13] 3); they still count everywhere, with estimates
+	var NL = {};
+	function setNl(o) { NL = o || {}; }
+	function isNl(m) { return m[M.id] > 0 && !!NL["i" + m[M.id]]; }
 	function sbGames(acc, mh, sb) {
 		var out = [], apiIds = {}, byId = {}, noId = [], used = {};
 		out.left = [];
@@ -1271,7 +1281,8 @@ var DLRPV = (function () {
 		noId.forEach(function (n) { n && !used["t" + n[M.t]] && out.left.push(n); });
 		// (out.all: every game-only row, bots / Street Brawl / lobbies too, for the line's "not ranked or unranked")
 		out.all = out.left.slice();
-		out.left = out.left.filter(counted);
+		out.cant = out.left.filter(function (m) { return counted(m) && isNl(m); });
+		out.left = out.left.filter(function (m) { return counted(m) && !isNl(m); });
 		return out;
 	}
 
@@ -1282,17 +1293,23 @@ var DLRPV = (function () {
 	function vanCounts(acc, mh, sb, kda, f) {
 		var fx = { hero: f.hero, mode: f.mode, res: f.res, season: f.season, day: f.day };
 		if (f.van === 2) {
-			var sg = sbGames(acc, mh, sb);
-			return [matches(sg.map(function (x) { return x[0]; }).filter(counted), fx).length, matches(sg.left, fx).length];
+			var sg = sbGames(acc, mh, sb), cn = sg.cant ? matches(sg.cant, fx).length : 0, r2 = [matches(sg.map(function (x) { return x[0]; }).filter(counted), fx).length, matches(sg.left, fx).length];
+			// ([2]: can't be loaded, 1.80; only when any)
+			return cn ? r2.concat([cn]) : r2;
 		}
-		var dv = matches(withKda(withNatives(acc, mh), kda), fx);
-		return [dv.filter(function (m) { return m[M.nat] === 2; }).length, dv.filter(function (m) { return m[M.nat] === 1; }).length];
+		var dv = matches(withKda(withNatives(acc, mh), kda), fx),
+			c1 = dv.filter(function (m) { return m[M.nat] === 1 && isNl(m); }).length,
+			r1 = [dv.filter(function (m) { return m[M.nat] === 2; }).length, dv.filter(function (m) { return m[M.nat] === 1 && !isNl(m); }).length];
+		return c1 ? r1.concat([c1]) : r1;
 	}
 	// (1.72, user 2026-12-09) the rows "Vanilla only (Ranked + Unranked)" shows as not loaded (sbGames left: no kept
 	// scoreboard with the teams, also ones whose K/D/A is known from an older scoreboard): { "i<id>" / "t<start>": 1 }
 	function needTeams(acc, mh, sb) {
 		var o = {};
-		sbGames(acc, mh, sb).left.forEach(function (m) { o[m[M.id] > 0 ? "i" + m[M.id] : "t" + m[M.t]] = 1; });
+		var sg = sbGames(acc, mh, sb);
+		sg.left.forEach(function (m) { o[m[M.id] > 0 ? "i" + m[M.id] : "t" + m[M.t]] = 1; });
+		// (1.80: can't be loaded: 3)
+		(sg.cant || []).forEach(function (m) { o["i" + m[M.id]] = 3; });
 		return o;
 	}
 	// 1.60 rebuild (user 2026-12-09): a game-only match's K/D/A estimated (the game's own rows have none): that hero's
@@ -1758,7 +1775,7 @@ var DLRPV = (function () {
 	}
 
 	return { M: M, rankPoints: rankPoints, rankedFix: rankedFix, isPlace: isPlace, deltaOf: deltaOf, history: history, rankHistory: rankHistory, matches: matches, streaks: streaks, row: row, summary: summary, builds: builds, cachedBuilds: cachedBuilds, matchStats: matchStats, heroStats: heroStats,
-		stats: stats, deathModel: deathModel, withKda: withKda, sbGames: sbGames, needTeams: needTeams, vanCounts: vanCounts, best: best, rankPoints: rankPoints, itemStats: itemStats, mates: mates, mateHeroes: mateHeroes, sortMatches: sortMatches, fillStats: fillStats, counted: counted, keepHistory: keepHistory, readKept: readKept,
+		stats: stats, deathModel: deathModel, withKda: withKda, sbGames: sbGames, needTeams: needTeams, vanCounts: vanCounts, setNl: setNl, best: best, rankPoints: rankPoints, itemStats: itemStats, mates: mates, mateHeroes: mateHeroes, sortMatches: sortMatches, fillStats: fillStats, counted: counted, keepHistory: keepHistory, readKept: readKept,
 		keepNatives: keepNatives, natives: natives, withNatives: withNatives, dayCounts: dayCounts, idNatives: idNatives, pruneNatives: pruneNatives, clearNatives: clearNatives,
 		itemCards: itemCards, compactItem: compactItem, habits: habits, records: records, vsRank: vsRank, vsRankHeroes: vsRankHeroes, recordsSql: recordsSql };
 })();

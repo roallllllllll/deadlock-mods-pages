@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=83770f3df8"></script><script src="playstyle.js?v=35b1800f2a"></script><script src="pvdata.js?v=adb2cbc9bd"></script><script>
+<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=83770f3df8"></script><script src="playstyle.js?v=35b1800f2a"></script><script src="pvdata.js?v=b8b4c7ad8a"></script><script>
 // Bridge page of the Deadlock rank mod, opened by the game in a hidden HTML panel (the game's HTML panels only open
 // http(s) pages, so it is hosted on GitHub Pages):
 //   bridge.html#job=<profile|ranks|allbadges|party>&p=<title prefix>&q=<request id>&acc=<account>|accs=<accounts>|f=..&e=..
@@ -25,6 +25,26 @@ function next() {
 // build 115: saved scoreboards, kept a year in this browser's storage (localStorage of the game's own browser, on
 // this computer); the newest SB_MAX matches
 var SB_KEY = "dlr_pv_sb", SB_MAX = 300;
+// 1.80 (user 2026-12-09): game-only matches the game can't load ("Failed to download the match metadata file", the mod's
+// dlr_postgame errLog -> nl param): { m: { "i<match id>": ms } }, newest NL_MAX, kept a year; pvdata setNl
+var NL_KEY = "dlr_pv_nl1", NL_MAX = 500;
+function nlKept() {
+	var e = DLRPage.read(NL_KEY, 365 * 864e5);
+	return (e && e.m) || {};
+}
+function nlAdd(ids) {
+	var m = nlKept(), add = 0;
+	(Array.isArray(ids) ? ids : []).forEach(function (id) {
+		id = String(id);
+		if (/^\d{4,12}$/.test(id) && !m["i" + id]) { m["i" + id] = Date.now(); add++; }
+	});
+	if (add) {
+		var ks = Object.keys(m).sort(function (a, b) { return m[b] - m[a]; });
+		ks.slice(NL_MAX).forEach(function (k) { delete m[k]; });
+		DLRPage.write(NL_KEY, { m: m });
+	}
+	DLRPV.setNl(m);
+}
 function sbKept() {
 	var e = DLRPage.read(SB_KEY, 365 * 864e5);
 	return (e && e.m) || {};
@@ -889,6 +909,10 @@ var jobs = {
 			var natid = null;
 			try { natid = JSON.parse(P.get("natid") || "null"); } catch (x) { natid = null; }
 			if (natid) DLRPV.idNatives(acc, natid);
+			// (1.80, nl: match ids the game couldn't load; kept, and every ask reads the kept ones)
+			var nl = null;
+			try { nl = JSON.parse(P.get("nl") || "null"); } catch (x) { nl = null; }
+			nlAdd(nl);
 			// (build 115, sb=1: the scoreboards kept for this account ("sbs": match id -> {p: {acc: [...]}, dur, t}), before
 			// any row, so rows fill in from them after a restart)
 			if (P.get("sb") === "1") {
@@ -933,7 +957,9 @@ var jobs = {
 					var shown = sel.slice(from, from + n).map(function (m) { return DLRPV.row(m, st); });
 					// (1.72, user 2026-12-09: on "Vanilla only (Ranked + Unranked)" a row with no kept scoreboard with the
 					// teams says so ([13] 2): the game shows it unloaded (no K/D/A, damage, items, points) until reopened)
-					if (f.van === 2) { try { var nt = DLRPV.needTeams(acc, h0.d || [], sbKept()); shown.forEach(function (r) { if (r[13] && (nt["i" + r[0]] || nt["t" + r[2]])) r[13] = 2; }); } catch (x) { } }
+					if (f.van === 2) { try { var nt = DLRPV.needTeams(acc, h0.d || [], sbKept()); shown.forEach(function (r) { if (r[13] && (nt["i" + r[0]] || nt["t" + r[2]])) r[13] = 3 === nt["i" + r[0]] ? 3 : 2; }); } catch (x) { } }
+					// (1.80: a match the game can't load: [13] 3 on Vanilla only (All modes) too)
+					if (f.van === 1) { try { var nk = nlKept(); shown.forEach(function (r) { if (r[13] && r[0] > 0 && nk["i" + r[0]]) r[13] = 3; }); } catch (x) { } }
 					job.sendList("rows", shown, fin, { from: from, total: sel.length });
 					return shown;
 				}
@@ -1056,6 +1082,7 @@ var jobs = {
 		} else if (part === "mates") {
 			// (1.73: on Vanilla, kept scoreboards without teams get them from deadlock-api first, up to 6 s)
 			var vanM = P.get("src") === "van";
+			DLRPV.setNl(nlKept());
 			(vanM ? DLRPV.history(acc).then(function (h) { return teamFillFor(acc, h.d, 6000); }, function () { return null; }) : Promise.resolve(null)).then(function () {
 				return DLRPV.mates(acc, P.get("side") === "vs" ? "vs" : "with", P.get("season") || "all", vanM ? sbKept() : null);
 			}).then(function (r) {
