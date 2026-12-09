@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=83770f3df8"></script><script src="playstyle.js?v=35b1800f2a"></script><script src="pvdata.js?v=05529f10b6"></script><script>
+<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=83770f3df8"></script><script src="playstyle.js?v=35b1800f2a"></script><script src="pvdata.js?v=f69f2803ab"></script><script>
 // Bridge page of the Deadlock rank mod, opened by the game in a hidden HTML panel (the game's HTML panels only open
 // http(s) pages, so it is hosted on GitHub Pages):
 //   bridge.html#job=<profile|ranks|allbadges|party>&p=<title prefix>&q=<request id>&acc=<account>|accs=<accounts>|f=..&e=..
@@ -815,7 +815,7 @@ var jobs = {
 		if (part === "mh") {
 			var f = { hero: Number(P.get("hero")) || 0, mode: P.get("mode") || "", res: P.get("res") || "", season: Number(P.get("season")) || 0,
 				day: /^\d{8}$/.test(P.get("day") || "") ? P.get("day") : "", sort: P.get("sort") || "", dir: Number(P.get("dir")) === -1 ? -1 : 1,
-				van: P.get("van") === "1" ? 1 : 0 };
+				van: P.get("van") === "1" ? 1 : P.get("van") === "2" ? 2 : 0 };
 			// (build 153, van=1: "Vanilla only": the game-only matches whose K/D/A is known (kept, kept scoreboards, kda: the
 			// mod's) are laid on first and so left out)
 			var vkda = null;
@@ -848,12 +848,17 @@ var jobs = {
 				if (!noNat && DLRPV.natives(acc).length) return { d: [], stale: false, failed: true, natOnly: true };
 				throw e;
 			}).then(function (h0) {
+				// (1.60 rebuild, van=2: the game-only matches Teammates counts as "not yet": no kept scoreboard with teams)
+				if (f.van === 2) {
+					f.only = {};
+					DLRPV.sbGames(acc, h0.d || [], sbKept()).left.forEach(function (m) { f.only[m[DLRPV.M.id]] = 1; });
+				}
 				function emit(d, stage, fin) {
 					var dv = f.van ? DLRPV.withKda(d, kdaFor(acc, vkda)) : d;
 					var sel = DLRPV.sortMatches(acc, DLRPV.matches(dv, f), f), st = DLRPV.streaks(d), saved = stored(acc);
 					if (/^(hdmg|odmg|heal)$/.test(f.sort)) DLRPV.fillStats(acc, sel);
 					// (the calendar's days: the matches of the same filters on any day)
-					var dc = DLRPV.dayCounts(f.day ? DLRPV.matches(dv, { hero: f.hero, mode: f.mode, res: f.res, season: f.season, van: f.van }) : sel);
+					var dc = DLRPV.dayCounts(f.day ? DLRPV.matches(dv, { hero: f.hero, mode: f.mode, res: f.res, season: f.season, van: f.van, only: f.only }) : sel);
 					// (the calendar's days go after it in messages of their own: with them in it, a long history made it
 					// longer than a page title carries, and the game never saw it)
 					var sm = { k: "sum", d: DLRPV.summary(d, saved && saved.g, f), stale: h0.stale ? 1 : 0, total: sel.length, dcs: 1 };

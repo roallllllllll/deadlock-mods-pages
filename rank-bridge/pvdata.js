@@ -400,7 +400,9 @@ var DLRPV = (function () {
 			if (day && (m[M.t] < day[0] || m[M.t] >= day[1])) return false;
 			if (f.hero && m[M.hero] !== f.hero) return false;
 			// (build 153, van: game-only matches whose K/D/A nobody has: run withKda first, so read ones are M.nat 2)
-			if (f.van && m[M.nat] !== 1) return false;
+			if (f.van === 1 && m[M.nat] !== 1) return false;
+			// (1.60 rebuild, van 2: "To load for Teammates": the game-only matches f.only lists, by id: sbGames' left)
+			if (f.van === 2 && !(f.only && f.only[m[M.id]])) return false;
 			if (f.mode === "ranked" && m[M.mode] !== 4) return false;
 			if (f.mode === "unranked" && !(m[M.mode] === 1 && m[M.gmode] === 1)) return false;
 			if (f.mode === "other" && (m[M.mode] === 4 || (m[M.mode] === 1 && m[M.gmode] === 1))) return false;
@@ -1226,12 +1228,32 @@ var DLRPV = (function () {
 		out.left = out.left.filter(counted);
 		return out;
 	}
+	// 1.60 rebuild (user 2026-12-09): a game-only match's K/D/A estimated (the game's own rows have none): that hero's
+	// kills, deaths, assists a second in wins (or in losses), shrunk towards the all-hero rate by DM_PRIOR games, times
+	// its length (or the usual length). Rates from every counted game with real K/D/A in list. -> function(m) -> [k, d, a]
+	function kdaRates(list) {
+		var tr = {}, ta = z10();
+		function z10() { return [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]; }
+		(list || []).forEach(function (m) {
+			if (!counted(m) || m[M.nat] === 1 || typeof m[M.d] !== "number" || !(m[M.dur] > 0)) return;
+			var o = m[M.win] ? 0 : 5, h = tr[m[M.hero]] || (tr[m[M.hero]] = z10());
+			[h, ta].forEach(function (x) { x[o] += m[M.k] || 0; x[o + 1] += m[M.d]; x[o + 2] += m[M.a] || 0; x[o + 3] += m[M.dur]; x[o + 4]++; });
+		});
+		return function (m) {
+			var o = m[M.win] ? 0 : 5, r = tr[m[M.hero]] || z10(), ag = ta[o + 4] ? ta[o + 3] / ta[o + 4] : 0;
+			var dur = m[M.dur] > 0 ? m[M.dur] : r[o + 4] ? r[o + 3] / r[o + 4] : ag;
+			return [0, 1, 2].map(function (i) {
+				var ar = ta[o + 3] > 0 ? ta[o + i] / ta[o + 3] : 0;
+				return (r[o + i] + DM_PRIOR * ag * ar) / Math.max(1, r[o + 3] + DM_PRIOR * ag) * dur;
+			});
+		};
+	}
 	function mates(acc, side, season, sb) {
 		// (build 160: the key carries how many kept scoreboards have this player's team, so a new one shows at once)
 		var nsb = 0;
 		Object.keys(sb || {}).forEach(function (id) { var p = sb[id] && sb[id].p && sb[id].p[acc]; if (Array.isArray(p) && p[9]) nsb++; });
 		// (Teammates' API / Vanilla box: sb only with Vanilla; null = deadlock-api's matches alone)
-		var key = "dlr_pv_mt13_" + acc + "_" + side + "_" + season + "_" + (sb ? "v" + nsb : "a");
+		var key = "dlr_pv_mt14_" + acc + "_" + side + "_" + season + "_" + (sb ? "v" + nsb : "a");
 		return cached(key, 15 * MIN, function () { return loadMates(acc, side, season, sb); }).then(function (d) {
 			// (names missing: the next look asks again rather than keep account numbers for a quarter of an hour)
 			if (d && d.miss) try { localStorage.setItem(key, JSON.stringify({ d: d, at: Date.now() - 14 * MIN })); } catch (x) { }
@@ -1348,9 +1370,24 @@ var DLRPV = (function () {
 							if (m[M.nat] !== 1) { sk[0] += m[M.k] || 0; sk[1] += m[M.d] || 0; sk[2] += m[M.a] || 0; sk[3]++; }
 						}
 					});
+					// (1.60 rebuild, user 2026-12-09: Vanilla: the game-only matches without a scoreboard with teams ("not
+					// yet") count as solo, games and wins too, with estimated K/D/A (kdaRates); opening one moves it to its
+					// real card. s[12..15]: [those games, their estimated kills, deaths, assists])
+					var en = [0, 0, 0, 0];
+					if (sb) {
+						var er = kdaRates(mh);
+						sbx.left.forEach(function (m) {
+							if (r0 && (m[M.t] < r0[0] || (r0[1] && m[M.t] >= r0[1]))) return;
+							var e = er(m);
+							s[2]++; s[3] += m[M.win];
+							sk[0] += e[0]; sk[1] += e[1]; sk[2] += e[2]; sk[3]++;
+							en[0]++; en[1] += e[0]; en[2] += e[1]; en[3] += e[2];
+						});
+					}
+					function r1d(v) { return Math.round(v * 10) / 10; }
 					// (then my kills, deaths, assists in the party games and in the solo games: s[4..6], s[7..9]; then how many
 					// of each have them: s[10], s[11])
-					s.push(pk[0], pk[1], pk[2], sk[0], sk[1], sk[2], pk[3], sk[3]);
+					s.push(pk[0], pk[1], pk[2], r1d(sk[0]), r1d(sk[1]), r1d(sk[2]), pk[3], sk[3], en[0], r1d(en[1]), r1d(en[2]), r1d(en[3]));
 					out.s = s;
 					// Duo Score (build 149, user's brief: "who do I play best with"), in win-% points: +6 = about 6% more wins
 					// with them than expected. Win part + play part, both scaled down for few games; recent games count more.
@@ -1610,7 +1647,7 @@ var DLRPV = (function () {
 	}
 
 	return { M: M, rankPoints: rankPoints, rankedFix: rankedFix, isPlace: isPlace, deltaOf: deltaOf, history: history, rankHistory: rankHistory, matches: matches, streaks: streaks, row: row, summary: summary, builds: builds, cachedBuilds: cachedBuilds, matchStats: matchStats, heroStats: heroStats,
-		stats: stats, deathModel: deathModel, withKda: withKda, best: best, rankPoints: rankPoints, itemStats: itemStats, mates: mates, mateHeroes: mateHeroes, sortMatches: sortMatches, fillStats: fillStats, counted: counted, keepHistory: keepHistory, readKept: readKept,
+		stats: stats, deathModel: deathModel, withKda: withKda, sbGames: sbGames, best: best, rankPoints: rankPoints, itemStats: itemStats, mates: mates, mateHeroes: mateHeroes, sortMatches: sortMatches, fillStats: fillStats, counted: counted, keepHistory: keepHistory, readKept: readKept,
 		keepNatives: keepNatives, natives: natives, withNatives: withNatives, dayCounts: dayCounts, idNatives: idNatives, pruneNatives: pruneNatives, clearNatives: clearNatives,
 		itemCards: itemCards, compactItem: compactItem, habits: habits, records: records, vsRank: vsRank, vsRankHeroes: vsRankHeroes, recordsSql: recordsSql };
 })();
