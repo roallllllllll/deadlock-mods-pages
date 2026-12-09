@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=83770f3df8"></script><script src="playstyle.js?v=35b1800f2a"></script><script src="pvdata.js?v=cdab4fa300"></script><script>
+<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=83770f3df8"></script><script src="playstyle.js?v=35b1800f2a"></script><script src="pvdata.js?v=ed14da5931"></script><script>
 // Bridge page of the Deadlock rank mod, opened by the game in a hidden HTML panel (the game's HTML panels only open
 // http(s) pages, so it is hosted on GitHub Pages):
 //   bridge.html#job=<profile|ranks|allbadges|party>&p=<title prefix>&q=<request id>&acc=<account>|accs=<accounts>|f=..&e=..
@@ -1030,14 +1030,17 @@ var jobs = {
 			// deadlock-api's matches only)
 			var sh = Number(P.get("hero")) || 0, van = P.get("src") === "van", kda = null;
 			try { kda = JSON.parse(P.get("kda") || "null"); } catch (x) { kda = null; }
+			var apiRows = null;
 			DLRPV.history(acc, false).then(function (h) {
+				apiRows = h.d;
 				var L = van ? DLRPV.withKda(DLRPV.withNatives(acc, h.d), kdaFor(acc, kda)) : h.d;
 				job.send({ k: "best", d: DLRPV.best(L, { hero: sh }) }, 0);
 				// (the records and habits cards under them: kinds "rc" and "hb", pvdata.js records / habits)
 				job.send({ k: "rc", d: DLRPV.records(L, { hero: sh }) }, 0);
 				job.send({ k: "hb", d: DLRPV.habits(L, { hero: sh }) }, 0);
 			}, function () { }).then(function () {
-				return DLRPV.stats(acc, sh);
+				// (1.65: the history's games beat hero-stats' when it has more, pvdata.js stats)
+				return DLRPV.stats(acc, sh, apiRows);
 			}).then(function (r) { job.send({ k: "stats", d: r }, 1); }, fail);
 		} else {
 			fail("part");

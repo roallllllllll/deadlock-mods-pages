@@ -511,6 +511,14 @@ var DLRPV = (function () {
 	function summary(list, g, f) {
 		var mh = list.filter(counted), s = { n: 0, w: 0, k: 0, d: 0, a: 0 };
 		mh.forEach(function (m) { s.n++; s.w += m[M.win]; s.k += m[M.k]; s.d += m[M.d]; s.a += m[M.a]; });
+		// (1.65, user 2026-12-09: the header's Matches / Wins count every mode, as the game's own Games played does
+		// (Street Brawl and bots in it): na / wa every row, ap = [games, wins] of deadlock-api's rows alone (the
+		// header with API picked), nn = the game-only rows in na (the header's source tag)
+		s.na = list.length; s.wa = 0; s.ap = [0, 0]; s.nn = 0;
+		list.forEach(function (m) {
+			s.wa += m[M.win] ? 1 : 0;
+			if (m[M.nat]) s.nn++; else { s.ap[0]++; s.ap[1] += m[M.win] ? 1 : 0; }
+		});
 		// (last 10: the 10 newest matches of every mode, bots, Street Brawl and the game's own matches included: the
 		// list as it shows with All modes. Up to build 108 normal games only, which reached further back than the list)
 		var last = list.slice().sort(function (a, b) { return b[M.t] - a[M.t]; }).slice(0, 10), lw = 0, pts = 0;
@@ -1070,7 +1078,11 @@ var DLRPV = (function () {
 
 	// all-time totals (or one hero's) for the stats tab: { t: [games, wins, k, d, a, objective dmg, hero dmg, souls,
 	// last hits, denies, seconds played], acc: [value, percentile], hs: [value, percentile], h: [[hero, games]] }
-	function stats(acc, hero) {
+	// (1.65, user 2026-12-09: hero-stats lags the match history (fewer games), so with the history's (deadlock-api's rows
+	// only, list) normal games more than hero-stats', games / wins / K/D/A / souls / last hits / denies / seconds come
+	// from those games; damage stays hero-stats' (the history has none): hn = [its games, its seconds], so per match / per
+	// minute damage divide by hero-stats' own games and time)
+	function stats(acc, hero, list) {
 		return heroStats(acc, "all", "").then(function (rows) {
 			var sel = hero ? rows.filter(function (x) { return x[0] === hero; }) : rows, t = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 			var shoot = [0, 0, 0];
@@ -1078,8 +1090,18 @@ var DLRPV = (function () {
 				t[0] += x[1]; t[1] += x[2]; t[2] += x[3]; t[3] += x[4]; t[4] += x[5]; t[5] += x[13]; t[6] += x[12]; t[7] += x[14]; t[8] += x[15]; t[9] += x[16]; t[10] += x[8];
 				if (typeof x[10] === "number" && typeof x[11] === "number") { shoot[0] += x[1]; shoot[1] += x[10] * x[1]; shoot[2] += x[11] * x[1]; }
 			});
+			var mh = (list || []).filter(function (m) { return !m[M.nat] && counted(m) && (!hero || m[M.hero] === hero); }), hn = null;
+			if (mh.length > t[0]) {
+				hn = [t[0], t[10]];
+				[0, 1, 2, 3, 4, 7, 8, 9, 10].forEach(function (i) { t[i] = 0; });
+				mh.forEach(function (m) {
+					t[0]++; t[1] += m[M.win] ? 1 : 0; t[2] += m[M.k] || 0; t[3] += m[M.d] || 0; t[4] += m[M.a] || 0;
+					t[7] += m[M.nw] || 0; t[8] += m[M.lh] || 0; t[9] += m[M.dn] || 0; t[10] += m[M.dur] || 0;
+				});
+			}
 			var kept = !hero && typeof stored === "function" ? stored(acc) : null, p = kept && kept.p;
 			var out = { t: t, h: rows.map(function (x) { return [x[0], x[1]]; }) };
+			if (hn) out.hn = hn;
 			out.acc = p && p.acc ? p.acc : shoot[0] ? [Math.round(shoot[1] / shoot[0] * 1e4) / 1e4, null] : null;
 			out.hs = p && p.hs ? p.hs : shoot[0] ? [Math.round(shoot[2] / shoot[0] * 1e4) / 1e4, null] : null;
 			return out;
