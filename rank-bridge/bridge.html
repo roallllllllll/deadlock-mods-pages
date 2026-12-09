@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=83770f3df8"></script><script src="playstyle.js?v=35b1800f2a"></script><script src="pvdata.js?v=96e4f35398"></script><script>
+<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=83770f3df8"></script><script src="playstyle.js?v=35b1800f2a"></script><script src="pvdata.js?v=03e1480bbd"></script><script>
 // Bridge page of the Deadlock rank mod, opened by the game in a hidden HTML panel (the game's HTML panels only open
 // http(s) pages, so it is hosted on GitHub Pages):
 //   bridge.html#job=<profile|ranks|allbadges|party>&p=<title prefix>&q=<request id>&acc=<account>|accs=<accounts>|f=..&e=..
@@ -869,6 +869,9 @@ var jobs = {
 					job.send(sm, 0);
 					job.sendList("dc", dc, 0, { n: dc.length });
 					var shown = sel.slice(from, from + n).map(function (m) { return DLRPV.row(m, st); });
+					// (1.72, user 2026-12-09: on "Vanilla only (Ranked + Unranked)" a row with no kept scoreboard with the
+					// teams says so ([13] 2): the game shows it unloaded (no K/D/A, damage, items, points) until reopened)
+					if (f.van === 2) { try { var nt = DLRPV.needTeams(acc, h0.d || [], sbKept()); shown.forEach(function (r) { if (r[13] && (nt["i" + r[0]] || nt["t" + r[2]])) r[13] = 2; }); } catch (x) { } }
 					job.sendList("rows", shown, fin, { from: from, total: sel.length });
 					return shown;
 				}

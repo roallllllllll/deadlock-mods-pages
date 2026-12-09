@@ -1273,25 +1273,18 @@ var DLRPV = (function () {
 	function vanCounts(acc, mh, sb, kda, f) {
 		var fx = { hero: f.hero, mode: f.mode, res: f.res, season: f.season, day: f.day };
 		if (f.van === 2) {
-			var sg = sbGames(acc, mh, sb), nl = matches(sg.left, fx);
-			return [matches(sg.map(function (x) { return x[0]; }).filter(counted), fx).length, nl.length, vanSplit(acc, nl, sb, kda)];
+			var sg = sbGames(acc, mh, sb);
+			return [matches(sg.map(function (x) { return x[0]; }).filter(counted), fx).length, matches(sg.left, fx).length];
 		}
 		var dv = matches(withKda(withNatives(acc, mh), kda), fx);
 		return [dv.filter(function (m) { return m[M.nat] === 2; }).length, dv.filter(function (m) { return m[M.nat] === 1; }).length];
 	}
-	// (1.71 probe: why "not loaded" (no scoreboard with teams) differs from the Stats cards' estimated (no K/D/A)) the
-	// not-loaded rows by mode (ranked / unranked / placement / low priority), how many have K/D/A known anyway (withKda),
-	// a match id, a kept scoreboard without teams. Counts only, no ids
-	function vanSplit(acc, rows, sb, kda) {
-		var c = { 4: 0, 1: 0, 8: 0, 10: 0 }, kn = 0, idn = 0, nt = 0;
-		rows.forEach(function (m) { var k = modeCode(m); c[k] = (c[k] || 0) + 1; m[M.id] > 0 && idn++; });
-		withKda(rows, kda).forEach(function (m) { m[M.nat] === 2 && kn++; });
-		rows.forEach(function (m) {
-			var e = m[M.id] > 0 && sb && sb[m[M.id]], me = e && e.p && e.p[acc];
-			Array.isArray(me) && !me[9] && nt++;
-		});
-		return "ranked " + c[4] + ", unranked " + c[1] + ", placement " + c[8] + ", low prio " + c[10] + " | K/D/A known " + kn +
-			" | with id " + idn + " | scoreboard without teams " + nt;
+	// (1.72, user 2026-12-09) the rows "Vanilla only (Ranked + Unranked)" shows as not loaded (sbGames left: no kept
+	// scoreboard with the teams, also ones whose K/D/A is known from an older scoreboard): { "i<id>" / "t<start>": 1 }
+	function needTeams(acc, mh, sb) {
+		var o = {};
+		sbGames(acc, mh, sb).left.forEach(function (m) { o[m[M.id] > 0 ? "i" + m[M.id] : "t" + m[M.t]] = 1; });
+		return o;
 	}
 	// 1.60 rebuild (user 2026-12-09): a game-only match's K/D/A estimated (the game's own rows have none): that hero's
 	// kills, deaths, assists a second in wins (or in losses), shrunk towards the all-hero rate by DM_PRIOR games, times
@@ -1748,7 +1741,7 @@ var DLRPV = (function () {
 	}
 
 	return { M: M, rankPoints: rankPoints, rankedFix: rankedFix, isPlace: isPlace, deltaOf: deltaOf, history: history, rankHistory: rankHistory, matches: matches, streaks: streaks, row: row, summary: summary, builds: builds, cachedBuilds: cachedBuilds, matchStats: matchStats, heroStats: heroStats,
-		stats: stats, deathModel: deathModel, withKda: withKda, sbGames: sbGames, vanCounts: vanCounts, best: best, rankPoints: rankPoints, itemStats: itemStats, mates: mates, mateHeroes: mateHeroes, sortMatches: sortMatches, fillStats: fillStats, counted: counted, keepHistory: keepHistory, readKept: readKept,
+		stats: stats, deathModel: deathModel, withKda: withKda, sbGames: sbGames, needTeams: needTeams, vanCounts: vanCounts, best: best, rankPoints: rankPoints, itemStats: itemStats, mates: mates, mateHeroes: mateHeroes, sortMatches: sortMatches, fillStats: fillStats, counted: counted, keepHistory: keepHistory, readKept: readKept,
 		keepNatives: keepNatives, natives: natives, withNatives: withNatives, dayCounts: dayCounts, idNatives: idNatives, pruneNatives: pruneNatives, clearNatives: clearNatives,
 		itemCards: itemCards, compactItem: compactItem, habits: habits, records: records, vsRank: vsRank, vsRankHeroes: vsRankHeroes, recordsSql: recordsSql };
 })();
