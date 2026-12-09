@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=83770f3df8"></script><script src="playstyle.js?v=35b1800f2a"></script><script src="pvdata.js?v=beaec13ad6"></script><script>
+<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=83770f3df8"></script><script src="playstyle.js?v=35b1800f2a"></script><script src="pvdata.js?v=cdab4fa300"></script><script>
 // Bridge page of the Deadlock rank mod, opened by the game in a hidden HTML panel (the game's HTML panels only open
 // http(s) pages, so it is hosted on GitHub Pages):
 //   bridge.html#job=<profile|ranks|allbadges|party>&p=<title prefix>&q=<request id>&acc=<account>|accs=<accounts>|f=..&e=..
@@ -853,6 +853,9 @@ var jobs = {
 					f.only = {};
 					DLRPV.sbGames(acc, h0.d || [], sbKept()).left.forEach(function (m) { f.only[m[DLRPV.M.id]] = 1; });
 				}
+				// (1.64: the Matches tab's Vanilla line: [loaded, not loaded] game-only matches of this filter)
+				var vnc = null;
+				if (f.van) { try { vnc = DLRPV.vanCounts(acc, h0.d || [], sbKept(), kdaFor(acc, vkda), f); } catch (x) { vnc = null; } }
 				function emit(d, stage, fin) {
 					var dv = f.van ? DLRPV.withKda(d, kdaFor(acc, vkda)) : d;
 					var sel = DLRPV.sortMatches(acc, DLRPV.matches(dv, f), f), st = DLRPV.streaks(d), saved = stored(acc);
@@ -863,6 +866,7 @@ var jobs = {
 					// longer than a page title carries, and the game never saw it)
 					var sm = { k: "sum", d: DLRPV.summary(d, saved && saved.g, f), stale: h0.stale ? 1 : 0, total: sel.length, dcs: 1 };
 					if (stage) sm.st = stage;
+					if (vnc) sm.vn = vnc;
 					job.send(sm, 0);
 					job.sendList("dc", dc, 0, { n: dc.length });
 					var shown = sel.slice(from, from + n).map(function (m) { return DLRPV.row(m, st); });

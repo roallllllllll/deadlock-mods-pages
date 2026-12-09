@@ -1228,6 +1228,20 @@ var DLRPV = (function () {
 		out.left = out.left.filter(counted);
 		return out;
 	}
+
+	// (1.64, user 2026-12-09: the Matches tab's Vanilla line) [loaded, not loaded] game-only matches under the tab's
+	// other filters (f: hero, mode, res, season, day). van 2 "To load for Teammates": as Teammates counts them (counted
+	// modes; loaded = scoreboard kept with teams, sbGames). van 1 "Vanilla only": every game-only row; loaded = its K/D/A
+	// is known (withKda, M.nat 2), not loaded = the rows the list shows (M.nat 1)
+	function vanCounts(acc, mh, sb, kda, f) {
+		var fx = { hero: f.hero, mode: f.mode, res: f.res, season: f.season, day: f.day };
+		if (f.van === 2) {
+			var sg = sbGames(acc, mh, sb);
+			return [matches(sg.map(function (x) { return x[0]; }).filter(counted), fx).length, matches(sg.left, fx).length];
+		}
+		var dv = matches(withKda(withNatives(acc, mh), kda), fx);
+		return [dv.filter(function (m) { return m[M.nat] === 2; }).length, dv.filter(function (m) { return m[M.nat] === 1; }).length];
+	}
 	// 1.60 rebuild (user 2026-12-09): a game-only match's K/D/A estimated (the game's own rows have none): that hero's
 	// kills, deaths, assists a second in wins (or in losses), shrunk towards the all-hero rate by DM_PRIOR games, times
 	// its length (or the usual length). Rates from every counted game with real K/D/A in list. -> function(m) -> [k, d, a]
@@ -1683,7 +1697,7 @@ var DLRPV = (function () {
 	}
 
 	return { M: M, rankPoints: rankPoints, rankedFix: rankedFix, isPlace: isPlace, deltaOf: deltaOf, history: history, rankHistory: rankHistory, matches: matches, streaks: streaks, row: row, summary: summary, builds: builds, cachedBuilds: cachedBuilds, matchStats: matchStats, heroStats: heroStats,
-		stats: stats, deathModel: deathModel, withKda: withKda, sbGames: sbGames, best: best, rankPoints: rankPoints, itemStats: itemStats, mates: mates, mateHeroes: mateHeroes, sortMatches: sortMatches, fillStats: fillStats, counted: counted, keepHistory: keepHistory, readKept: readKept,
+		stats: stats, deathModel: deathModel, withKda: withKda, sbGames: sbGames, vanCounts: vanCounts, best: best, rankPoints: rankPoints, itemStats: itemStats, mates: mates, mateHeroes: mateHeroes, sortMatches: sortMatches, fillStats: fillStats, counted: counted, keepHistory: keepHistory, readKept: readKept,
 		keepNatives: keepNatives, natives: natives, withNatives: withNatives, dayCounts: dayCounts, idNatives: idNatives, pruneNatives: pruneNatives, clearNatives: clearNatives,
 		itemCards: itemCards, compactItem: compactItem, habits: habits, records: records, vsRank: vsRank, vsRankHeroes: vsRankHeroes, recordsSql: recordsSql };
 })();
