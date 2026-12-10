@@ -403,6 +403,9 @@ var DLRPV = (function () {
 	// what a row says its mode is: 4 ranked, 1 unranked, 2 lobby, 3 bots, 7 hero labs, 8 placement, 9 street brawl,
 	// 10 low priority (an unranked match in the low priority queue), 0 other
 	function modeCode(m) {
+		// (1.82, user 2026-12-10: Street Brawl (Bots) / (Lobby) are bots / lobby, not Street Brawl: up to 1.81 game mode 4
+		// was checked first, so a hero's Street Brawl card held its Street Brawl bot games)
+		if (m[M.mode] === 3 || m[M.mode] === 2) return m[M.mode];
 		if (m[M.gmode] === 4) return 9;
 		if (m[M.lp] && m[M.mode] === 1) return 10;
 		return [1, 2, 3, 4, 7, 8].indexOf(m[M.mode]) >= 0 ? m[M.mode] : 0;
@@ -599,14 +602,19 @@ var DLRPV = (function () {
 	// mode code] }. f.hero: one hero's games only.
 	var BEST_N = 5;
 	function best(list, f) {
-		var hero = f && f.hero, all = 0, md = { 4: [4, 0, 0, 0, 0, 0, 0, 0], 1: [1, 0, 0, 0, 0, 0, 0, 0], 9: [9, 0, 0, 0, 0, 0, 0, 0], 3: [3, 0, 0, 0, 0, 0, 0, 0] }, pool = [], ph = {};
+		var hero = f && f.hero, all = 0, md = { 4: [4, 0, 0, 0, 0, 0, 0, 0], 1: [1, 0, 0, 0, 0, 0, 0, 0], 9: [9, 0, 0, 0, 0, 0, 0, 0], 3: [3, 0, 0, 0, 0, 0, 0, 0] }, pool = [], ph = {}, pn = {};
 		list.forEach(function (m) {
 			if (hero && m[M.hero] !== hero) return;
 			var c = modeCode(m);
 			if (c === 10) c = 1;
 			// (1.81: a Not Scored match (M.ns, withNatives ns) only adds to its mode card's games ([7]): not in its games /
 			// wins ([1], [2], so not in win %), K/D/A or the best games)
-			if (m[M.ns]) { if (md[c]) md[c][7]++; return; }
+			if (m[M.ns]) {
+				if (md[c]) md[c][7]++;
+				// (PROBE 1.82: every hero's Not Scored games by mode code, to find which ones the game's Played counts)
+				if (!hero) { var pn0 = pn[m[M.hero]] || (pn[m[M.hero]] = {}); pn0[c] = (pn0[c] || 0) + 1; }
+				return;
+			}
 			all++;
 			// (PROBE 1.80: every hero's rows [all, in a mode card, other modes (code: count)], to compare with the game's own
 			// per-hero count (user 2026-12-09: one hero's mode cards fell well short of Played))
@@ -648,6 +656,7 @@ var DLRPV = (function () {
 			// (1.68: n = every mode's games: the Stats tab's Played with API picked)
 			n: all,
 			ph: hero ? null : ph,
+			pn: hero ? null : pn,
 			md: [md[4], md[1], md[9], md[3]],
 			bg: rows(pool),
 			bgr: rows(pool.filter(function (m) { return m[M.mode] === 4; })),
