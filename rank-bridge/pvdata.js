@@ -338,7 +338,7 @@ var DLRPV = (function () {
 	// count nowhere but the Matches list (grey rows) and the Stats tab's mode card games, never in win %; every other
 	// caller leaves ns out, so nothing else counts them)
 	function withNatives(acc, list, ns) {
-		var nat = natives(acc).filter(function (n) { return ns || n[6] !== 2; }), hm = HERO_MIS[acc] = { n: 0, o: 0, mis: [] };
+		var nat = natives(acc).filter(function (n) { return ns || n[6] !== 2; }), hm = HERO_MIS[acc] = { n: 0, o: 0, mis: [], ns: {} };
 		if (!nat.length) return list;
 		// (start times by hero: the history's and the ones added, so one match the game showed twice is added once)
 		// (build 123: or one hour off with the same length within 3 s: matches from before a daylight saving change. The
@@ -374,6 +374,8 @@ var DLRPV = (function () {
 					!am && Math.abs(m[M.t] - n[2]) <= 120 && n[3] > 0 && m[M.dur] > 0 && Math.abs(m[M.dur] - n[3]) <= 3 && (am = m);
 				});
 			if (!am) return;
+			// (PROBE 1.83: Not Scored in the game's list, a normal match on deadlock-api: per hero)
+			n[6] === 2 && (hm.ns[n[1]] = (hm.ns[n[1]] || 0) + 1);
 			hm.n++; (!hm.o || am[M.t] < hm.o) && (hm.o = am[M.t]);
 			n[1] && am[M.hero] !== n[1] && hm.mis.length < 80 && hm.mis.push([am[M.id], am[M.hero], n[1], modeCode(am), am[M.t]]);
 		});
@@ -602,6 +604,11 @@ var DLRPV = (function () {
 	// mode code] }. f.hero: one hero's games only.
 	var BEST_N = 5;
 	function best(list, f) {
+		// (1.83, user 2026-12-10: Street Brawl used to end Not Scored as a rule; the game's Played counts those, not the
+		// ones where someone left. Cutoff = the oldest scored Street Brawl match: Not Scored Street Brawl before it counts in
+		// its card's games, everything else Not Scored is listed only)
+		var nsCut = 0;
+		list.forEach(function (m) { if (!m[M.ns] && modeCode(m) === 9 && m[M.t] > 0 && (!nsCut || m[M.t] < nsCut)) nsCut = m[M.t]; });
 		var hero = f && f.hero, all = 0, md = { 4: [4, 0, 0, 0, 0, 0, 0, 0], 1: [1, 0, 0, 0, 0, 0, 0, 0], 9: [9, 0, 0, 0, 0, 0, 0, 0], 3: [3, 0, 0, 0, 0, 0, 0, 0] }, pool = [], ph = {}, pn = {};
 		list.forEach(function (m) {
 			if (hero && m[M.hero] !== hero) return;
@@ -610,9 +617,11 @@ var DLRPV = (function () {
 			// (1.81: a Not Scored match (M.ns, withNatives ns) only adds to its mode card's games ([7]): not in its games /
 			// wins ([1], [2], so not in win %), K/D/A or the best games)
 			if (m[M.ns]) {
-				if (md[c]) md[c][7]++;
-				// (PROBE 1.82: every hero's Not Scored games by mode code, to find which ones the game's Played counts)
-				if (!hero) { var pn0 = pn[m[M.hero]] || (pn[m[M.hero]] = {}); pn0[c] = (pn0[c] || 0) + 1; }
+				var nsOld = c === 9 && (!nsCut || m[M.t] < nsCut);
+				if (nsOld) md[c][7]++;
+				// (PROBE 1.82: every hero's Not Scored games by mode code, to find which ones the game's Played counts;
+				// 1.83: Street Brawl ones after the cutoff as "9a")
+				if (!hero) { var pk = c === 9 && !nsOld ? "9a" : c, pn0 = pn[m[M.hero]] || (pn[m[M.hero]] = {}); pn0[pk] = (pn0[pk] || 0) + 1; }
 				return;
 			}
 			all++;
@@ -657,6 +666,7 @@ var DLRPV = (function () {
 			n: all,
 			ph: hero ? null : ph,
 			pn: hero ? null : pn,
+			nsCut: nsCut,
 			md: [md[4], md[1], md[9], md[3]],
 			bg: rows(pool),
 			bgr: rows(pool.filter(function (m) { return m[M.mode] === 4; })),
