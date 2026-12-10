@@ -1302,13 +1302,23 @@ var DLRPV = (function () {
 	// estBase, build 151): hero-stats has no mode filter beyond game_mode=normal (bots *unverified*).
 	var DM_PRIOR = 10;
 	function deathModel(list, hs) {
-		var by = {}, all = z14(), nat = [], bots = 0, norm = 0, tr = {}, ta = [0, 0, 0, 0, 0, 0];
-		function z14() { return [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]; }
+		var by = {}, all = z14(), nat = [], bots = 0, norm = 0, tr = {}, ta = [0, 0, 0, 0, 0, 0], trS = {}, taS = [0, 0, 0, 0, 0, 0];
+		function z14() { return [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]; }
 		function row(h) { return by[h] || (by[h] = z14()); }
+		// (1.87, user 2026-12-10: fewer deaths in Street Brawl: its games learn their own rates (trS / taS) and add to
+		// [14]-[17] (Street Brawl games with real deaths: win deaths, win games, loss deaths, loss games), which dlr_pv
+		// estDeaths takes out of the normal rates)
+		function isSb(m) { return modeCode(m) === 9; }
+		function sbAdd(m) {
+			if (!isSb(m)) return;
+			var o = m[M.win] ? 14 : 16;
+			[row(m[M.hero]), all].forEach(function (x) { x[o] += m[M.d]; x[o + 1]++; });
+		}
 		// (deaths and seconds of every real normal game, deadlock-api's and the known game-only ones: the rates' base)
 		function learn(m) {
-			var o = m[M.win] ? 0 : 2, t = tr[m[M.hero]] || (tr[m[M.hero]] = [0, 0, 0, 0, 0, 0]);
-			[t, ta].forEach(function (x) { x[o] += m[M.d]; x[o + 1]++; x[4 + o / 2] += m[M.dur] || 0; });
+			var T = isSb(m) ? trS : tr, o = m[M.win] ? 0 : 2, t = T[m[M.hero]] || (T[m[M.hero]] = [0, 0, 0, 0, 0, 0]);
+			[t, isSb(m) ? taS : ta].forEach(function (x) { x[o] += m[M.d]; x[o + 1]++; x[4 + o / 2] += m[M.dur] || 0; });
+			sbAdd(m);
 		}
 		(list || []).forEach(function (m) {
 			if (!m[M.nat] && m[M.gmode] === 1 && m[M.mode] === 3) bots++;
@@ -1331,14 +1341,18 @@ var DLRPV = (function () {
 			learn(m);
 		});
 		// deaths a second in wins (o 0) or losses (o 2): the hero's, shrunk towards the all-hero rate
-		function rate(h, o) {
-			var r = tr[h] || [0, 0, 0, 0, 0, 0], as = ta[4 + o / 2], ar = as > 0 ? ta[o] / as : 0, ag = ta[o + 1] ? as / ta[o + 1] : 0;
+		// (1.87: sb: from Street Brawl games (the hero's, shrunk towards the player's Street Brawl rate); none known: the normal rate)
+		function rate(h, o, sb) {
+			var T = tr, A = ta;
+			if (sb && taS[o + 1] > 0) { T = trS; A = taS; }
+			var r = T[h] || [0, 0, 0, 0, 0, 0], as = A[4 + o / 2], ar = as > 0 ? A[o] / as : 0, ag = A[o + 1] ? as / A[o + 1] : 0;
 			return (r[o] + DM_PRIOR * ag * ar) / Math.max(1, r[4 + o / 2] + DM_PRIOR * ag);
 		}
 		nat.forEach(function (m) {
-			var r = row(m[M.hero]), t = tr[m[M.hero]] || [0, 0, 0, 0, 0, 0], o = m[M.win] ? 0 : 2;
-			var dur = m[M.dur] || (t[o + 1] ? t[4 + o / 2] / t[o + 1] : ta[o + 1] ? ta[4 + o / 2] / ta[o + 1] : 0);
-			var e = rate(m[M.hero], o) * dur;
+			var sb = isSb(m) && taS[(m[M.win] ? 0 : 2) + 1] > 0, T = sb ? trS : tr, A = sb ? taS : ta;
+			var r = row(m[M.hero]), t = T[m[M.hero]] || [0, 0, 0, 0, 0, 0], o = m[M.win] ? 0 : 2;
+			var dur = m[M.dur] || (t[o + 1] ? t[4 + o / 2] / t[o + 1] : A[o + 1] ? A[4 + o / 2] / A[o + 1] : 0);
+			var e = rate(m[M.hero], o, sb) * dur;
 			r[6]++; r[7] += m[M.win] ? 1 : 0; r[8] += e;
 			all[6]++; all[7] += m[M.win] ? 1 : 0; all[8] += e;
 		});
