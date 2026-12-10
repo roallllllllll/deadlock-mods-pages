@@ -913,9 +913,13 @@ var jobs = {
 			var nl = null;
 			try { nl = JSON.parse(P.get("nl") || "null"); } catch (x) { nl = null; }
 			nlAdd(nl);
-			// (build 115, sb=1: the scoreboards kept for this account ("sbs": match id -> {p: {acc: [...]}, dur, t}), before
-			// any row, so rows fill in from them after a restart)
-			if (P.get("sb") === "1") {
+			// (build 115, sb=1: the scoreboards kept for this account ("sbs": match id -> {p: {acc: [...]}, dur, t}), so rows
+			// fill in from them after a restart. 1.91: after the first rows, not before: ~70 kept ones are ~14 titles
+			// (3.5 s) the first rows waited behind; the mod redraws the shown rows they fill in. Before the game's rows)
+			var sbsSent = false;
+			function sendSbs() {
+				if (sbsSent || P.get("sb") !== "1") return;
+				sbsSent = true;
 				var sbs = sbKept(), mine = {};
 				Object.keys(sbs).forEach(function (id) {
 					var e = sbs[id], pa = e && e.p && e.p[acc];
@@ -966,6 +970,7 @@ var jobs = {
 					return shown;
 				}
 				function rest() {
+					sendSbs();
 					emit(noNat ? h0.d : DLRPV.withNatives(acc, h0.d, 1), two ? 2 : 0, 1);
 				}
 				// (build 113, bld=1: the shown deadlock-api matches' builds and damage / healing ("b", "bs" as part b sends
@@ -1001,9 +1006,10 @@ var jobs = {
 				if (h0.natOnly) return rest();
 				// (two=1: deadlock-api's rows and their builds first (st 1), then the list with the game's matches merged in
 				// (st 2). Without two (more rows, reloads): the merged list, then the builds of its deadlock-api rows)
-				if (two) return withBuilds(emit(h0.d, 1, 0), rest);
+				if (two) { var shown1 = emit(h0.d, 1, 0); sendSbs(); return withBuilds(shown1, rest); }
 				if (P.get("bld") !== "1") return rest();
 				var shownM = emit(noNat ? h0.d : DLRPV.withNatives(acc, h0.d, 1), 0, 0);
+				sendSbs();
 				withBuilds(shownM, function () { job.send({ k: "done" }, 1); });
 			}, fail);
 		} else if (part === "b") {
