@@ -914,26 +914,39 @@ var jobs = {
 			try { nl = JSON.parse(P.get("nl") || "null"); } catch (x) { nl = null; }
 			nlAdd(nl);
 			// (build 115, sb=1: the scoreboards kept for this account ("sbs": match id -> {p: {acc: [...]}, dur, t}), so rows
-			// fill in from them after a restart. 1.90 rebuild 2: ~70 kept ones are ~14 titles (3.5 s at 250 ms): sent before
-			// the first rows, the rows waited; sent right after them, the rows' builds and damage did. Now the shown rows'
-			// ones go right after the first rows (only: ids), the rest after the builds, before the game's rows; the mod
-			// redraws a shown row a late part fills in)
+			// fill in from them after a restart. 1.90 rebuild 2: ~70 kept ones are ~14 titles (3.5 s at 250 ms), and every
+			// message after them waited (first the rows, then the rows' builds, then the game's rows). Now each list of
+			// rows is followed at once by the kept ones its shown rows may use (sbFor: same id, a start within 2 days, or a
+			// length within 3 s: the mod joins game rows without an id by length), the rest after the game's rows; the
+			// mod redraws a shown row a late part fills in)
 			var sbsDone = {}, sbsAll = false;
 			function sendSbs(only) {
 				if (sbsAll || P.get("sb") !== "1") return;
 				if (!only) sbsAll = true;
 				var sbs = sbKept(), mine = {}, n = 0;
 				Object.keys(sbs).forEach(function (id) {
-					if (sbsDone[id] || (only && !only[id])) return;
 					var e = sbs[id], pa = e && e.p && e.p[acc];
-					if (pa) { var o = {}; o[acc] = pa; mine[id] = { p: o, dur: e.dur, t: e.t, st: e.st || 0 }; sbsDone[id] = 1; n++; }
+					if (!pa || sbsDone[id] || (only && !only(id, e))) return;
+					var o = {}; o[acc] = pa; mine[id] = { p: o, dur: e.dur, t: e.t, st: e.st || 0 }; sbsDone[id] = 1; n++;
 				});
 				if (n) job.sendMap("sbs", mine, 0);
 			}
-			function shownIds(rows) {
-				var o = {};
-				(rows || []).forEach(function (r) { if (r && r[0]) o[r[0]] = 1; });
-				return o;
+			function sec(x) { x = Number(x) || 0; return x > 1e11 ? x / 1000 : x; }
+			function sbFor(rows) {
+				var ids = {}, durs = [], lo = Infinity, hi = -Infinity;
+				(rows || []).forEach(function (r) {
+					if (!r) return;
+					if (r[0]) ids[r[0]] = 1;
+					if (r[3]) durs.push(Number(r[3]));
+					var t = sec(r[2]);
+					if (t) { lo = Math.min(lo, t); hi = Math.max(hi, t); }
+				});
+				return function (id, e) {
+					if (ids[id]) return true;
+					var st = sec(e.st);
+					if (st && st >= lo - 172800 && st <= hi + 172800) return true;
+					return !!e.dur && durs.some(function (d) { return Math.abs(d - e.dur) <= 3; });
+				};
 			}
 			// (nonat=1: deadlock-api's matches alone, the game's come in the mod's next ask; build 110. two=1 (build 111):
 			// both in this one job, deadlock-api's first (sum st 1 + rows), then with the game's matches merged in (st 2):
@@ -954,7 +967,7 @@ var jobs = {
 				var vnc = null;
 				if (f.van) { try { vnc = DLRPV.vanCounts(acc, h0.d || [], sbKept(), kdaFor(acc, vkda), f); } catch (x) { vnc = null; } }
 				// (1.81: d may hold the game's Not Scored matches (row [20], withNatives ns): listed (grey), counted nowhere else)
-				function emit(dn, stage, fin) {
+				function emit(dn, stage, fin, pre) {
 					var d = dn.filter(function (m) { return !m[20]; });
 					var dv = f.van ? DLRPV.withKda(dn, kdaFor(acc, vkda)) : dn;
 					var sel = DLRPV.sortMatches(acc, DLRPV.matches(dv, f), f), st = DLRPV.streaks(d), saved = stored(acc);
@@ -974,12 +987,15 @@ var jobs = {
 					if (f.van === 2) { try { var nt = DLRPV.needTeams(acc, h0.d || [], sbKept()); shown.forEach(function (r) { if (r[13] && (nt["i" + r[0]] || nt["t" + r[2]])) r[13] = 3 === nt["i" + r[0]] ? 3 : 2; }); } catch (x) { } }
 					// (1.80: a match the game can't load: [13] 3 on Vanilla only (All modes) too)
 					if (f.van === 1) { try { var nk = nlKept(); shown.forEach(function (r) { if (r[13] && r[0] > 0 && nk["i" + r[0]]) r[13] = 3; }); } catch (x) { } }
+					// (pre: the kept scoreboards these rows use go just before them: game rows without an id join by length)
+					if (pre) pre(shown);
 					job.sendList("rows", shown, fin, { from: from, total: sel.length });
 					return shown;
 				}
 				function rest() {
+					emit(noNat ? h0.d : DLRPV.withNatives(acc, h0.d, 1), two ? 2 : 0, 0, function (sh) { sendSbs(sbFor(sh)); });
 					sendSbs();
-					emit(noNat ? h0.d : DLRPV.withNatives(acc, h0.d, 1), two ? 2 : 0, 1);
+					job.send({ k: "done" }, 1);
 				}
 				// (build 113, bld=1: the shown deadlock-api matches' builds and damage / healing ("b", "bs" as part b sends
 				// them), then "apidone": everything from deadlock-api is in. Waits up to 30 s (build 112: 8 s, after which
@@ -1014,10 +1030,10 @@ var jobs = {
 				if (h0.natOnly) return rest();
 				// (two=1: deadlock-api's rows and their builds first (st 1), then the list with the game's matches merged in
 				// (st 2). Without two (more rows, reloads): the merged list, then the builds of its deadlock-api rows)
-				if (two) { var shown1 = emit(h0.d, 1, 0); sendSbs(shownIds(shown1)); return withBuilds(shown1, rest); }
+				if (two) { var shown1 = emit(h0.d, 1, 0); sendSbs(sbFor(shown1)); return withBuilds(shown1, rest); }
 				if (P.get("bld") !== "1") return rest();
 				var shownM = emit(noNat ? h0.d : DLRPV.withNatives(acc, h0.d, 1), 0, 0);
-				sendSbs(shownIds(shownM));
+				sendSbs(sbFor(shownM));
 				withBuilds(shownM, function () { sendSbs(); job.send({ k: "done" }, 1); });
 			}, fail);
 		} else if (part === "b") {
