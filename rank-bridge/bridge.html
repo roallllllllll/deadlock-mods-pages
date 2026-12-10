@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=83770f3df8"></script><script src="playstyle.js?v=35b1800f2a"></script><script src="pvdata.js?v=0e47d7aeac"></script><script>
+<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=83770f3df8"></script><script src="playstyle.js?v=35b1800f2a"></script><script src="pvdata.js?v=45b83ba7d1"></script><script>
 // Bridge page of the Deadlock rank mod, opened by the game in a hidden HTML panel (the game's HTML panels only open
 // http(s) pages, so it is hosted on GitHub Pages):
 //   bridge.html#job=<profile|ranks|allbadges|party>&p=<title prefix>&q=<request id>&acc=<account>|accs=<accounts>|f=..&e=..
@@ -1134,17 +1134,7 @@ var jobs = {
 				var LN = van ? DLRPV.withKda(DLRPV.withNatives(acc, h.d, 1), kdaFor(acc, kda)) : h.d,
 					L = LN.filter(function (m) { return !m[20]; });
 				var B0 = DLRPV.best(LN, { hero: sh });
-				// (PROBE 1.80 third rebuild: per-match hero differences between the game's list and deadlock-api, pvdata heroMis;
-				// 1.83: from the ns withNatives, so hm.ns has the Not Scored ones deadlock-api has)
-				// (PROBE 1.86 rebuild: the Not Scored rows (hm.nsl) go in parts of their own, nsl0, nsl1, ...: inside best the
-				// answer grew too big for one title and never arrived (All heroes cards stayed "..."))
-				var NSL = null;
-				if (van && !sh) {
-					var hm0 = DLRPV.heroMis(acc);
-					if (hm0) { NSL = hm0.nsl || null; B0.hm = {}; for (var hk in hm0) if (hk !== "nsl") B0.hm[hk] = hm0[hk]; }
-				}
 				job.send({ k: "best", d: B0 }, 0);
-				if (NSL) for (var ni = 0; ni < NSL.length; ni += 15) job.send({ k: "nsl" + ni / 15, d: NSL.slice(ni, ni + 15) }, 0);
 				// (the records and habits cards under them: kinds "rc" and "hb", pvdata.js records / habits)
 				job.send({ k: "rc", d: DLRPV.records(L, { hero: sh }) }, 0);
 				job.send({ k: "hb", d: DLRPV.habits(L, { hero: sh }) }, 0);

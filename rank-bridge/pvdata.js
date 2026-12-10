@@ -329,11 +329,7 @@ var DLRPV = (function () {
 	}
 	// the history with the game's matches deadlock-api lacks (the same match: the same id, or the same hero started
 	// within two minutes)
-	// (PROBE 1.80 third rebuild: matches both the game's list (with its id) and deadlock-api have, where the hero differs:
-	// { n: compared, o: oldest compared start, mis: [[match id, deadlock-api's hero, the game's hero, mode code, start]] }
-	// per account, from the last withNatives; heroMis(acc) reads it)
-	var HERO_MIS = {};
-	function nsApi(all, list, ns, hm) {
+	function nsApi(all, list, ns) {
 		var bk = {}, byI = {}, hit = {};
 		list.forEach(function (m) {
 			byI[m[M.id]] = m;
@@ -348,8 +344,6 @@ var DLRPV = (function () {
 				});
 			if (!am || am[M.nat]) return;
 			hit[am[M.id]] = 1;
-			// (PROBE 1.83: Not Scored in the game's list, a normal match on deadlock-api: per hero)
-			hm.ns[am[M.hero]] = (hm.ns[am[M.hero]] || 0) + 1;
 		});
 		if (!Object.keys(hit).length) return list;
 		return ns ? list.map(function (m) {
@@ -357,68 +351,15 @@ var DLRPV = (function () {
 			var c = m.slice(); c[M.ns] = 1; c[M.win] = 0; return c;
 		}) : list.filter(function (m) { return !hit[m[M.id]]; });
 	}
-	// (PROBE 1.85, user 2026-12-10: one hero has ~4 more unranked rows than the game's list, a few are 1-2 games under the
-	// game's Played. hm.sp = [oldest, newest list row start, list rows, rows with no start, rows with no hero];
-	// hm.nh = the game's list rows per hero by "mode/game mode" (+ "n" Not Scored); hm.un = deadlock-api rows inside the
-	// list's span with no list row (same id, start within 2 min any hero, or an hour off with the same length):
-	// [match id, hero, mode code, start, length, win, k, d, a, Not Scored])
-	function listProbe(all, list, hm) {
-		var t0 = 0, t1 = 0, nb = {}, nid = {}, ns0 = 0, nh0 = 0, nh = {};
-		all.forEach(function (n) {
-			n[0] && (nid[n[0]] = 1);
-			if (!(n[2] > 0)) ns0++;
-			else {
-				(!t0 || n[2] < t0) && (t0 = n[2]); n[2] > t1 && (t1 = n[2]);
-				(nb[Math.floor(n[2] / 120)] || (nb[Math.floor(n[2] / 120)] = [])).push(n);
-			}
-			if (!n[1]) nh0++;
-			var o = nh[n[1] || 0] || (nh[n[1] || 0] = {}), k = n[4] + "/" + n[5] + (n[6] === 2 ? "n" : "");
-			o[k] = (o[k] || 0) + 1;
-		});
-		hm.sp = [t0, t1, all.length, ns0, nh0]; hm.nh = nh; hm.un = [];
-		// (PROBE 1.86, user 2026-12-10: the game's Played counts some Not Scored matches of every mode but not all (1.85
-		// probe): every non-bot Not Scored list row, with the deadlock-api row of the same match (id, or start within 2 min
-		// and length within 3 s): hm.nsl [hero, mode, game mode, start, length, list id, api id, api left, k, d, a]
-		var lb = {}, lid = {};
-		list.forEach(function (m) {
-			if (m[M.nat]) return;
-			lid[m[M.id]] = m;
-			m[M.t] > 0 && (lb[Math.floor(m[M.t] / 120)] || (lb[Math.floor(m[M.t] / 120)] = [])).push(m);
-		});
-		hm.nsl = [];
-		all.forEach(function (n) {
-			if (n[6] !== 2 || n[4] === 3 || hm.nsl.length >= 150) return;
-			var am = (n[0] && lid[n[0]]) || null;
-			for (var j = Math.floor(n[2] / 120) - 1; j <= Math.floor(n[2] / 120) + 1 && !am && n[2] > 0; j++)
-				(lb[j] || []).forEach(function (m) {
-					!am && Math.abs(m[M.t] - n[2]) <= 120 && n[3] > 0 && m[M.dur] > 0 && Math.abs(m[M.dur] - n[3]) <= 3 && (am = m);
-				});
-			hm.nsl.push([n[1], n[4], n[5], n[2], n[3], n[0] || 0, am ? am[M.id] : 0, am ? am[M.left] || 0 : 0,
-				am ? am[M.k] : null, am ? am[M.d] : null, am ? am[M.a] : null]);
-		});
-		if (!t0) return;
-		function near(t, dur, dst) {
-			for (var j = Math.floor(t / 120) - 1; j <= Math.floor(t / 120) + 1; j++)
-				if ((nb[j] || []).some(function (n) { return Math.abs(n[2] - t) <= 120 && (!dst || (dur > 0 && n[3] > 0 && Math.abs(n[3] - dur) <= 3)); })) return true;
-			return false;
-		}
-		list.forEach(function (m) {
-			if (m[M.nat] || !(m[M.t] >= t0 - 600 && m[M.t] <= t1 + 600) || nid[m[M.id]]) return;
-			if (near(m[M.t], m[M.dur], 0) || near(m[M.t] - 3600, m[M.dur], 1) || near(m[M.t] + 3600, m[M.dur], 1)) return;
-			hm.un.length < 80 && hm.un.push([m[M.id], m[M.hero], modeCode(m), m[M.t], m[M.dur], m[M.win], m[M.k], m[M.d], m[M.a], m[M.ns] ? 1 : 0]);
-		});
-	}
-	function heroMis(acc) { return HERO_MIS[acc] || null; }
 	// (1.81, user 2026-12-10: the game's Not Scored matches (win 2) come in only with ns set: as M.ns 1 rows, win 0. They
 	// count nowhere but the Matches list (grey rows) and the Stats tab's mode card games, never in win %; every other
 	// caller leaves ns out, so nothing else counts them)
 	// (1.84, user 2026-12-10: a deadlock-api row the game's list calls Not Scored (same id, or start within 2 min and length
 	// within 3 s) is Not Scored too: with ns a copy with M.ns 1 / win 0, without ns left out)
 	function withNatives(acc, list, ns) {
-		var all = natives(acc), nat = all.filter(function (n) { return ns || n[6] !== 2; }), hm = HERO_MIS[acc] = { n: 0, o: 0, mis: [], ns: {} };
+		var all = natives(acc), nat = all.filter(function (n) { return ns || n[6] !== 2; });
 		if (!all.length) return list;
-		list = nsApi(all, list, ns, hm);
-		listProbe(all, list, hm);
+		list = nsApi(all, list, ns);
 		if (!nat.length) return list;
 		// (start times by hero: the history's and the ones added, so one match the game showed twice is added once)
 		// (build 123: or one hour off with the same length within 3 s: matches from before a daylight saving change. The
@@ -438,24 +379,6 @@ var DLRPV = (function () {
 			ids[m[M.id]] = 1;
 			byId[m[M.id]] = m;
 			(starts[m[M.hero]] || (starts[m[M.hero]] = [])).push([m[M.t], m[M.dur]]);
-		});
-		// (probe: the game's list rows have no match id (only opened matches get one), so match by start within 2 min and
-		// length within 3 s, any hero)
-		var bk = {}, byI = {};
-		list.forEach(function (m) {
-			byI[m[M.id]] = m;
-			if (m[M.t] > 0) (bk[Math.floor(m[M.t] / 120)] || (bk[Math.floor(m[M.t] / 120)] = [])).push(m);
-		});
-		nat.forEach(function (n) {
-			if (!(n[2] > 0)) return;
-			var am = (n[0] && byI[n[0]]) || null, b0 = Math.floor(n[2] / 120);
-			for (var j = b0 - 1; j <= b0 + 1 && !am; j++)
-				(bk[j] || []).forEach(function (m) {
-					!am && Math.abs(m[M.t] - n[2]) <= 120 && n[3] > 0 && m[M.dur] > 0 && Math.abs(m[M.dur] - n[3]) <= 3 && (am = m);
-				});
-			if (!am) return;
-			hm.n++; (!hm.o || am[M.t] < hm.o) && (hm.o = am[M.t]);
-			n[1] && am[M.hero] !== n[1] && hm.mis.length < 80 && hm.mis.push([am[M.id], am[M.hero], n[1], modeCode(am), am[M.t]]);
 		});
 		nat.forEach(function (n) {
 			var lp = n[4] === NAT_LOWPRI ? 1 : 0;
@@ -480,12 +403,16 @@ var DLRPV = (function () {
 		return m[M.gmode] === 1 && (m[M.mode] === 1 || m[M.mode] === 4 || m[M.mode] === 8);
 	}
 
-	// (1.87, user 2026-12-10) the games the game's per-hero Played counts, as far as known (1.82-1.85 probes): scored
-	// ranked / unranked / placement / Street Brawl, not low priority, not bots; Not Scored only Street Brawl (the game
-	// counts some Not Scored ranked / unranked too, which ones is open). Rows from withNatives with ns
+	// (1.87, user 2026-12-10) the games the game's per-hero Played counts (1.82-1.86 probes): ranked / unranked /
+	// placement / Street Brawl, not low priority, not bots. 1.88 (1.86 probe, user 2026-12-10): Not Scored ones count in
+	// every mode unless they ended at about 2 min (NS_SHORT: those all last 121 s; fit Drifter, Billy, Kelvin, Mina,
+	// Apollo exactly); matches the player left early (M.left, deadlock-api) don't count (Wraith's one left match made it
+	// one over; one case, *unverified*). Rows from withNatives with ns
+	var NS_SHORT = 125;
 	function played(m) {
 		var c = modeCode(m);
-		if (m[M.ns]) return c === 9;
+		if (m[M.left]) return false;
+		if (m[M.ns] && !(m[M.dur] > NS_SHORT)) return false;
 		return c === 9 || (c !== 10 && counted(m));
 	}
 
@@ -532,9 +459,9 @@ var DLRPV = (function () {
 			// ones Teammates counts (counted). Up to 1.70 van 1 kept only M.nat 1 and van 2 only sbGames' left (f.only))
 			if (f.van && !m[M.nat]) return false;
 			if (f.van === 2 && (!counted(m) || m[M.ns])) return false;
-			// (1.87, user 2026-12-10: "Vanilla only (All modes)" lists the Not Scored rows Played counts, Street Brawl only (the
-			// line's not loaded count, vanCounts, counts the same); other Not Scored rows stay in the plain list)
-			if (f.van === 1 && m[M.ns] && modeCode(m) !== 9) return false;
+			// (1.87, user 2026-12-10: "Vanilla only (All modes)" lists the Not Scored rows Played counts (played(); 1.88 every
+			// mode but the 2 min ones, 1.87 Street Brawl only; the line's not loaded count, vanCounts, counts the same))
+			if (f.van === 1 && m[M.ns] && !played(m)) return false;
 			if (f.mode === "ranked" && m[M.mode] !== 4) return false;
 			if (f.mode === "unranked" && !(m[M.mode] === 1 && m[M.gmode] === 1)) return false;
 			if (f.mode === "other" && (m[M.mode] === 4 || (m[M.mode] === 1 && m[M.gmode] === 1))) return false;
@@ -694,7 +621,7 @@ var DLRPV = (function () {
 	// mode code] }. f.hero: one hero's games only.
 	var BEST_N = 5;
 	function best(list, f) {
-		var hero = f && f.hero, all = 0, md = { 4: [4, 0, 0, 0, 0, 0, 0, 0], 1: [1, 0, 0, 0, 0, 0, 0, 0], 9: [9, 0, 0, 0, 0, 0, 0, 0], 3: [3, 0, 0, 0, 0, 0, 0, 0] }, pool = [], ph = {}, pn = {};
+		var hero = f && f.hero, all = 0, md = { 4: [4, 0, 0, 0, 0, 0, 0, 0], 1: [1, 0, 0, 0, 0, 0, 0, 0], 9: [9, 0, 0, 0, 0, 0, 0, 0], 3: [3, 0, 0, 0, 0, 0, 0, 0] }, pool = [];
 		list.forEach(function (m) {
 			if (hero && m[M.hero] !== hero) return;
 			var c = modeCode(m);
@@ -703,45 +630,22 @@ var DLRPV = (function () {
 			// (1.81: a Not Scored match (M.ns, withNatives ns) only adds to its mode card's games ([7]): not in its games /
 			// wins ([1], [2], so not in win %), K/D/A or the best games)
 			if (m[M.ns]) {
-				// (1.84, user 2026-12-10: every Not Scored Street Brawl counts in its card's games (the game's Played counts
-				// them, 1.82 probe); Not Scored ranked / unranked / bots don't (1.83 had a date cutoff: didn't fit))
-				if (c === 9) md[c][7]++;
-				// (PROBE 1.82: every hero's Not Scored games by mode code)
-				if (!hero) { var pn0 = pn[m[M.hero]] || (pn[m[M.hero]] = {}); pn0[c] = (pn0[c] || 0) + 1; }
+				// (1.88, user 2026-12-10: the Not Scored ones Played counts (played(): over 2 min, any mode but bots) count in
+				// their card's games; 1.84-1.87 Street Brawl only)
+				if (md[c] && played(m)) md[c][7]++;
 				return;
 			}
 			all++;
-			// (PROBE 1.80: every hero's rows [all, in a mode card, other modes (code: count)], to compare with the game's own
-			// per-hero count (user 2026-12-09: one hero's mode cards fell well short of Played))
-			// (PROBE 1.80 rebuild: [3] deadlock-api rows, [4] game-only rows, [5] same hero + start within 3 min in both
-			// (dupes, filled below), [6] oldest start, [7] left early (M.left), [8] rows per mode code, [9] wins,
-			// [10] / [11] kills / assists of the rows with K/D/A known, [12] how many, [13] start list per source for
-			// the dupe check)
-			if (!hero) {
-				var p0 = ph[m[M.hero]] || (ph[m[M.hero]] = [0, 0, {}, 0, 0, 0, 0, 0, {}, 0, 0, 0, 0, [[], []]]);
-				p0[0]++; md[c] ? p0[1]++ : (p0[2][c] = (p0[2][c] || 0) + 1);
-				m[M.nat] ? p0[4]++ : p0[3]++;
-				m[M.t] > 0 && (!p0[6] || m[M.t] < p0[6]) && (p0[6] = m[M.t]);
-				m[M.left] && p0[7]++;
-				p0[8][c] = (p0[8][c] || 0) + 1;
-				p0[9] += m[M.win] ? 1 : 0;
-				if (m[M.nat] !== 1) { p0[10] += m[M.k] || 0; p0[11] += m[M.a] || 0; p0[12]++; }
-				p0[13][m[M.nat] ? 1 : 0].push(m[M.t] || 0);
-			}
 			// (1.68: [3..5] kills / deaths / assists of the games with them known, [6] how many: the game-only rows nobody
 			// read (M.nat 1) have none, the card estimates them as the mode's average)
-			if (md[c]) {
+			// (1.88, user 2026-12-10: a match the player left early is in no card: Played doesn't count it)
+			if (md[c] && !m[M.left]) {
 				var e = md[c];
 				e[1]++; e[2] += m[M.win];
 				if (m[M.nat] !== 1) { e[3] += m[M.k] || 0; e[4] += m[M.d] || 0; e[5] += m[M.a] || 0; e[6]++; }
 			}
 			// (a game match with the K/D/A the mod saw in its scoreboard (withKda: M.nat 2) counts too)
 			if (counted(m) && m[M.nat] !== 1 && m[M.id] > 0 && (m[M.k] || 0) + (m[M.a] || 0) > 0) pool.push(m);
-		});
-		Object.keys(ph).forEach(function (h) {
-			var q = ph[h], a0 = q[13][0], n0 = q[13][1];
-			q[5] = n0.filter(function (t) { return t > 0 && a0.some(function (u) { return Math.abs(u - t) <= 180; }); }).length;
-			q.length = 13;
 		});
 		function kda(m) { return ((m[M.k] || 0) + (m[M.a] || 0)) / Math.max(1, m[M.d] || 0); }
 		pool.sort(function (a, b) { return kda(b) - kda(a) || (b[M.k] + b[M.a]) - (a[M.k] + a[M.a]) || b[M.t] - a[M.t]; });
@@ -750,8 +654,6 @@ var DLRPV = (function () {
 		return {
 			// (1.68: n = every mode's games: the Stats tab's Played with API picked)
 			n: all,
-			ph: hero ? null : ph,
-			pn: hero ? null : pn,
 			md: [md[4], md[1], md[9], md[3]],
 			bg: rows(pool),
 			bgr: rows(pool.filter(function (m) { return m[M.mode] === 4; })),
@@ -1297,8 +1199,9 @@ var DLRPV = (function () {
 	// games, loss deaths, loss games, win secs, loss secs, nat games, nat wins, nat est. deaths ×10, kills + assists of
 	// the deadlock-api games, known nat win games, known nat win deaths, known nat loss games, known nat loss deaths] },
 	// a: [the same, all heroes], c: [hero-stats games (-1 without hs), history normal games, history bot games] }
-	// (1.87: the games the game's per-hero Played counts, played(): ranked / unranked / placement / Street Brawl and Not
-	// Scored Street Brawl (list from withNatives with ns), no bots, no low priority; up to 1.86 counted() only). The game side takes its base from here whenever the history has the hero's games (dlr_pv.js
+	// (1.87: the games the game's per-hero Played counts, played(): ranked / unranked / placement / Street Brawl, Not
+	// Scored ones over 2 min (1.88; list from withNatives with ns), no bots, no low priority, not left early (1.88); up
+	// to 1.86 counted() only). Street Brawl games learn their own rates (1.87). The game side takes its base from here whenever the history has the hero's games (dlr_pv.js
 	// estBase, build 151): hero-stats has no mode filter beyond game_mode=normal (bots *unverified*).
 	var DM_PRIOR = 10;
 	function deathModel(list, hs) {
@@ -1466,9 +1369,9 @@ var DLRPV = (function () {
 			// ([2]: can't be loaded, 1.80; only when any)
 			return cn ? r2.concat([cn]) : r2;
 		}
-		// (1.87, user 2026-12-10: Not Scored Street Brawl rows count too (Played counts them, so their deaths are in the
-		// estimate and loading them makes it real); other Not Scored rows don't (which ones Played counts is open))
-		var dv = matches(withKda(withNatives(acc, mh, 1), kda), fx).filter(function (m) { return !m[M.ns] || modeCode(m) === 9; }),
+		// (1.87, user 2026-12-10: the Not Scored rows Played counts count too (their deaths are in the estimate, loading
+		// them makes it real); 1.88: every mode but the 2 min ones (played()), 1.87 Street Brawl only)
+		var dv = matches(withKda(withNatives(acc, mh, 1), kda), fx).filter(function (m) { return !m[M.ns] || played(m); }),
 			c1 = dv.filter(function (m) { return m[M.nat] === 1 && isNl(m); }).length,
 			r1 = [dv.filter(function (m) { return m[M.nat] === 2; }).length, dv.filter(function (m) { return m[M.nat] === 1 && !isNl(m); }).length];
 		return c1 ? r1.concat([c1]) : r1;
@@ -1946,7 +1849,7 @@ var DLRPV = (function () {
 	}
 
 	return { M: M, rankPoints: rankPoints, rankedFix: rankedFix, isPlace: isPlace, deltaOf: deltaOf, history: history, rankHistory: rankHistory, matches: matches, streaks: streaks, row: row, summary: summary, builds: builds, cachedBuilds: cachedBuilds, matchStats: matchStats, heroStats: heroStats,
-		stats: stats, deathModel: deathModel, withKda: withKda, sbGames: sbGames, needTeams: needTeams, vanCounts: vanCounts, setNl: setNl, best: best, heroMis: heroMis, rankPoints: rankPoints, itemStats: itemStats, mates: mates, mateHeroes: mateHeroes, sortMatches: sortMatches, fillStats: fillStats, counted: counted, keepHistory: keepHistory, readKept: readKept,
+		stats: stats, deathModel: deathModel, withKda: withKda, sbGames: sbGames, needTeams: needTeams, vanCounts: vanCounts, setNl: setNl, best: best, rankPoints: rankPoints, itemStats: itemStats, mates: mates, mateHeroes: mateHeroes, sortMatches: sortMatches, fillStats: fillStats, counted: counted, keepHistory: keepHistory, readKept: readKept,
 		keepNatives: keepNatives, natives: natives, withNatives: withNatives, dayCounts: dayCounts, idNatives: idNatives, pruneNatives: pruneNatives, clearNatives: clearNatives,
 		itemCards: itemCards, compactItem: compactItem, habits: habits, records: records, vsRank: vsRank, vsRankHeroes: vsRankHeroes, recordsSql: recordsSql };
 })();
