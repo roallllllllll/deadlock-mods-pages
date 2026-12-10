@@ -480,6 +480,15 @@ var DLRPV = (function () {
 		return m[M.gmode] === 1 && (m[M.mode] === 1 || m[M.mode] === 4 || m[M.mode] === 8);
 	}
 
+	// (1.87, user 2026-12-10) the games the game's per-hero Played counts, as far as known (1.82-1.85 probes): scored
+	// ranked / unranked / placement / Street Brawl, not low priority, not bots; Not Scored only Street Brawl (the game
+	// counts some Not Scored ranked / unranked too, which ones is open). Rows from withNatives with ns
+	function played(m) {
+		var c = modeCode(m);
+		if (m[M.ns]) return c === 9;
+		return c === 9 || (c !== 10 && counted(m));
+	}
+
 	// what a row says its mode is: 4 ranked, 1 unranked, 2 lobby, 3 bots, 7 hero labs, 8 placement, 9 street brawl,
 	// 10 low priority (an unranked match in the low priority queue), 0 other
 	function modeCode(m) {
@@ -523,6 +532,9 @@ var DLRPV = (function () {
 			// ones Teammates counts (counted). Up to 1.70 van 1 kept only M.nat 1 and van 2 only sbGames' left (f.only))
 			if (f.van && !m[M.nat]) return false;
 			if (f.van === 2 && (!counted(m) || m[M.ns])) return false;
+			// (1.87, user 2026-12-10: "Vanilla only (All modes)" lists the Not Scored rows Played counts, Street Brawl only (the
+			// line's not loaded count, vanCounts, counts the same); other Not Scored rows stay in the plain list)
+			if (f.van === 1 && m[M.ns] && modeCode(m) !== 9) return false;
 			if (f.mode === "ranked" && m[M.mode] !== 4) return false;
 			if (f.mode === "unranked" && !(m[M.mode] === 1 && m[M.gmode] === 1)) return false;
 			if (f.mode === "other" && (m[M.mode] === 4 || (m[M.mode] === 1 && m[M.gmode] === 1))) return false;
@@ -1285,8 +1297,8 @@ var DLRPV = (function () {
 	// games, loss deaths, loss games, win secs, loss secs, nat games, nat wins, nat est. deaths ×10, kills + assists of
 	// the deadlock-api games, known nat win games, known nat win deaths, known nat loss games, known nat loss deaths] },
 	// a: [the same, all heroes], c: [hero-stats games (-1 without hs), history normal games, history bot games] }
-	// (normal games: counted = unranked / ranked / placement, the modes the game's own Matches count counts: no Street
-	// Brawl, no bots). The game side takes its base from here whenever the history has the hero's games (dlr_pv.js
+	// (1.87: the games the game's per-hero Played counts, played(): ranked / unranked / placement / Street Brawl and Not
+	// Scored Street Brawl (list from withNatives with ns), no bots, no low priority; up to 1.86 counted() only). The game side takes its base from here whenever the history has the hero's games (dlr_pv.js
 	// estBase, build 151): hero-stats has no mode filter beyond game_mode=normal (bots *unverified*).
 	var DM_PRIOR = 10;
 	function deathModel(list, hs) {
@@ -1300,7 +1312,9 @@ var DLRPV = (function () {
 		}
 		(list || []).forEach(function (m) {
 			if (!m[M.nat] && m[M.gmode] === 1 && m[M.mode] === 3) bots++;
-			if (!counted(m)) return;
+			// (1.87, user 2026-12-10: the games Played counts (played: Street Brawl and Not Scored Street Brawl too, no low
+			// priority); up to 1.86 counted only, so every Street Brawl game was an estimate with no row to load)
+			if (!played(m)) return;
 			if (m[M.nat] === 2 && typeof m[M.d] === "number") {
 				var r2 = row(m[M.hero]), o2 = m[M.win] ? 10 : 12;
 				[r2, all].forEach(function (x) { x[o2]++; x[o2 + 1] += m[M.d]; });
@@ -1438,7 +1452,9 @@ var DLRPV = (function () {
 			// ([2]: can't be loaded, 1.80; only when any)
 			return cn ? r2.concat([cn]) : r2;
 		}
-		var dv = matches(withKda(withNatives(acc, mh), kda), fx),
+		// (1.87, user 2026-12-10: Not Scored Street Brawl rows count too (Played counts them, so their deaths are in the
+		// estimate and loading them makes it real); other Not Scored rows don't (which ones Played counts is open))
+		var dv = matches(withKda(withNatives(acc, mh, 1), kda), fx).filter(function (m) { return !m[M.ns] || modeCode(m) === 9; }),
 			c1 = dv.filter(function (m) { return m[M.nat] === 1 && isNl(m); }).length,
 			r1 = [dv.filter(function (m) { return m[M.nat] === 2; }).length, dv.filter(function (m) { return m[M.nat] === 1 && !isNl(m); }).length];
 		return c1 ? r1.concat([c1]) : r1;
