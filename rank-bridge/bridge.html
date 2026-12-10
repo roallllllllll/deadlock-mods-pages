@@ -1136,8 +1136,15 @@ var jobs = {
 				var B0 = DLRPV.best(LN, { hero: sh });
 				// (PROBE 1.80 third rebuild: per-match hero differences between the game's list and deadlock-api, pvdata heroMis;
 				// 1.83: from the ns withNatives, so hm.ns has the Not Scored ones deadlock-api has)
-				if (van && !sh) B0.hm = DLRPV.heroMis(acc);
+				// (PROBE 1.86 rebuild: the Not Scored rows (hm.nsl) go in parts of their own, nsl0, nsl1, ...: inside best the
+				// answer grew too big for one title and never arrived (All heroes cards stayed "..."))
+				var NSL = null;
+				if (van && !sh) {
+					var hm0 = DLRPV.heroMis(acc);
+					if (hm0) { NSL = hm0.nsl || null; B0.hm = {}; for (var hk in hm0) if (hk !== "nsl") B0.hm[hk] = hm0[hk]; }
+				}
 				job.send({ k: "best", d: B0 }, 0);
+				if (NSL) for (var ni = 0; ni < NSL.length; ni += 15) job.send({ k: "nsl" + ni / 15, d: NSL.slice(ni, ni + 15) }, 0);
 				// (the records and habits cards under them: kinds "rc" and "hb", pvdata.js records / habits)
 				job.send({ k: "rc", d: DLRPV.records(L, { hero: sh }) }, 0);
 				job.send({ k: "hb", d: DLRPV.habits(L, { hero: sh }) }, 0);
