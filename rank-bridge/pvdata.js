@@ -376,6 +376,26 @@ var DLRPV = (function () {
 			o[k] = (o[k] || 0) + 1;
 		});
 		hm.sp = [t0, t1, all.length, ns0, nh0]; hm.nh = nh; hm.un = [];
+		// (PROBE 1.86, user 2026-12-10: the game's Played counts some Not Scored matches of every mode but not all (1.85
+		// probe): every non-bot Not Scored list row, with the deadlock-api row of the same match (id, or start within 2 min
+		// and length within 3 s): hm.nsl [hero, mode, game mode, start, length, list id, api id, api left, k, d, a]
+		var lb = {}, lid = {};
+		list.forEach(function (m) {
+			if (m[M.nat]) return;
+			lid[m[M.id]] = m;
+			m[M.t] > 0 && (lb[Math.floor(m[M.t] / 120)] || (lb[Math.floor(m[M.t] / 120)] = [])).push(m);
+		});
+		hm.nsl = [];
+		all.forEach(function (n) {
+			if (n[6] !== 2 || n[4] === 3 || hm.nsl.length >= 150) return;
+			var am = (n[0] && lid[n[0]]) || null;
+			for (var j = Math.floor(n[2] / 120) - 1; j <= Math.floor(n[2] / 120) + 1 && !am && n[2] > 0; j++)
+				(lb[j] || []).forEach(function (m) {
+					!am && Math.abs(m[M.t] - n[2]) <= 120 && n[3] > 0 && m[M.dur] > 0 && Math.abs(m[M.dur] - n[3]) <= 3 && (am = m);
+				});
+			hm.nsl.push([n[1], n[4], n[5], n[2], n[3], n[0] || 0, am ? am[M.id] : 0, am ? am[M.left] || 0 : 0,
+				am ? am[M.k] : null, am ? am[M.d] : null, am ? am[M.a] : null]);
+		});
 		if (!t0) return;
 		function near(t, dur, dst) {
 			for (var j = Math.floor(t / 120) - 1; j <= Math.floor(t / 120) + 1; j++)
@@ -657,7 +677,7 @@ var DLRPV = (function () {
 	}
 
 	// Games and win % by mode and the best games, for the stats tab: { md: [[mode code, games, wins]] for ranked (4),
-	// unranked (1, low priority ones in it), Street Brawl (9) and bots (3, 1.66), then k, d, a, games with K/D/A known; bg: the BEST_N best games by KDA (kills + assists over deaths,
+	// unranked (1; low priority ones in no card: 1.86), Street Brawl (9) and bots (3, 1.66), then k, d, a, games with K/D/A known; bg: the BEST_N best games by KDA (kills + assists over deaths,
 	// then kills + assists), normal games with kills / deaths / assists known: [match id, hero, k, d, a, win, start,
 	// mode code] }. f.hero: one hero's games only.
 	var BEST_N = 5;
@@ -666,7 +686,8 @@ var DLRPV = (function () {
 		list.forEach(function (m) {
 			if (hero && m[M.hero] !== hero) return;
 			var c = modeCode(m);
-			if (c === 10) c = 1;
+			// (1.86, user 2026-12-10: low priority matches (10) are in no mode card: the game's Played leaves them out, like
+			// bots (1.85 probe: one hero's 4 low priority games were its whole gap); up to 1.85 they counted as unranked)
 			// (1.81: a Not Scored match (M.ns, withNatives ns) only adds to its mode card's games ([7]): not in its games /
 			// wins ([1], [2], so not in win %), K/D/A or the best games)
 			if (m[M.ns]) {
