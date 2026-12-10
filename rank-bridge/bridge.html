@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=83770f3df8"></script><script src="playstyle.js?v=35b1800f2a"></script><script src="pvdata.js?v=39aa4da7f3"></script><script>
+<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=83770f3df8"></script><script src="playstyle.js?v=35b1800f2a"></script><script src="pvdata.js?v=bcfc7d19f8"></script><script>
 // Bridge page of the Deadlock rank mod, opened by the game in a hidden HTML panel (the game's HTML panels only open
 // http(s) pages, so it is hosted on GitHub Pages):
 //   bridge.html#job=<profile|ranks|allbadges|party>&p=<title prefix>&q=<request id>&acc=<account>|accs=<accounts>|f=..&e=..
@@ -941,8 +941,10 @@ var jobs = {
 				// (1.64: the Matches tab's Vanilla line: [loaded, not loaded] game-only matches of this filter)
 				var vnc = null;
 				if (f.van) { try { vnc = DLRPV.vanCounts(acc, h0.d || [], sbKept(), kdaFor(acc, vkda), f); } catch (x) { vnc = null; } }
-				function emit(d, stage, fin) {
-					var dv = f.van ? DLRPV.withKda(d, kdaFor(acc, vkda)) : d;
+				// (1.81: d may hold the game's Not Scored matches (row [20], withNatives ns): listed (grey), counted nowhere else)
+				function emit(dn, stage, fin) {
+					var d = dn.filter(function (m) { return !m[20]; });
+					var dv = f.van ? DLRPV.withKda(dn, kdaFor(acc, vkda)) : dn;
 					var sel = DLRPV.sortMatches(acc, DLRPV.matches(dv, f), f), st = DLRPV.streaks(d), saved = stored(acc);
 					if (/^(hdmg|odmg|heal)$/.test(f.sort)) DLRPV.fillStats(acc, sel);
 					// (the calendar's days: the matches of the same filters on any day)
@@ -964,7 +966,7 @@ var jobs = {
 					return shown;
 				}
 				function rest() {
-					emit(noNat ? h0.d : DLRPV.withNatives(acc, h0.d), two ? 2 : 0, 1);
+					emit(noNat ? h0.d : DLRPV.withNatives(acc, h0.d, 1), two ? 2 : 0, 1);
 				}
 				// (build 113, bld=1: the shown deadlock-api matches' builds and damage / healing ("b", "bs" as part b sends
 				// them), then "apidone": everything from deadlock-api is in. Waits up to 30 s (build 112: 8 s, after which
@@ -1001,7 +1003,7 @@ var jobs = {
 				// (st 2). Without two (more rows, reloads): the merged list, then the builds of its deadlock-api rows)
 				if (two) return withBuilds(emit(h0.d, 1, 0), rest);
 				if (P.get("bld") !== "1") return rest();
-				var shownM = emit(noNat ? h0.d : DLRPV.withNatives(acc, h0.d), 0, 0);
+				var shownM = emit(noNat ? h0.d : DLRPV.withNatives(acc, h0.d, 1), 0, 0);
 				withBuilds(shownM, function () { job.send({ k: "done" }, 1); });
 			}, fail);
 		} else if (part === "b") {
@@ -1128,8 +1130,10 @@ var jobs = {
 			var apiRows = null;
 			DLRPV.history(acc, false).then(function (h) {
 				apiRows = h.d;
-				var L = van ? DLRPV.withKda(DLRPV.withNatives(acc, h.d), kdaFor(acc, kda)) : h.d;
-				var B0 = DLRPV.best(L, { hero: sh });
+				// (1.81: with the game's Not Scored matches for the mode cards' games alone (best md [7]); records / habits without)
+				var LN = van ? DLRPV.withKda(DLRPV.withNatives(acc, h.d, 1), kdaFor(acc, kda)) : h.d,
+					L = LN.filter(function (m) { return !m[20]; });
+				var B0 = DLRPV.best(LN, { hero: sh });
 				// (PROBE 1.80 third rebuild: per-match hero differences between the game's list and deadlock-api, pvdata heroMis)
 				if (van && !sh) B0.hm = DLRPV.heroMis(acc);
 				job.send({ k: "best", d: B0 }, 0);

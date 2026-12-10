@@ -28,7 +28,7 @@ var DLRPV = (function () {
 	// compact, newest first: [match id, hero, start, duration s, match mode, game mode, win, k, d, a, souls, last hits,
 	// denies, rank gain, badge, placement match, demotion protection used, left the match, from the game only, low
 	// priority match (deadlock-api's low_pri_pool, or the game's word for it: the mode stays 1, unranked)]
-	var M = { id: 0, hero: 1, t: 2, dur: 3, mode: 4, gmode: 5, win: 6, k: 7, d: 8, a: 9, nw: 10, lh: 11, dn: 12, delta: 13, badge: 14, cal: 15, prot: 16, left: 17, nat: 18, lp: 19 };
+	var M = { id: 0, hero: 1, t: 2, dur: 3, mode: 4, gmode: 5, win: 6, k: 7, d: 8, a: 9, nw: 10, lh: 11, dn: 12, delta: 13, badge: 14, cal: 15, prot: 16, left: 17, nat: 18, lp: 19, ns: 20 };
 	// the game's matches: mode 10 is a low priority match (dlr_common.js nativeMatch)
 	var NAT_LOWPRI = 10;
 	// Kept histories live on disk, in this browser's IndexedDB (DB_KEEP players, the ones not seen the longest go
@@ -214,7 +214,8 @@ var DLRPV = (function () {
 
 	// ---------- the game's own match history ----------
 	// Matches the game itself showed (its profile's recent matches, its all-matches page: from Valve's servers), sent
-	// by the mod (pv job, param nat): [match id (0: none), hero, start, length, mode, game mode, win, souls]. Kept per
+	// by the mod (pv job, param nat): [match id (0: none), hero, start, length, mode, game mode, win (1 win, 0 loss, 2 not
+	// scored: 1.81), souls]. Kept per
 	// player in localStorage (NAT_MAX newest, NAT_ACCS players), they go into the history wherever deadlock-api lacks
 	// them (a match it has not got yet, or never), so a player's own matches are all there whatever deadlock-api has:
 	// with what the game tells (no kills / deaths / assists, no rank points), marked M.nat.
@@ -241,7 +242,7 @@ var DLRPV = (function () {
 			if (!Array.isArray(r) || r.length < 8) return;
 			var n = r.slice(0, 8).map(function (x) { return Math.max(0, Math.round(Number(x) || 0)); });
 			if (!(n[2] > 1500000000 && n[2] < now + 86400) || !n[1]) return;
-			n[6] = n[6] ? 1 : 0;
+			n[6] = n[6] === 2 ? 2 : n[6] ? 1 : 0;
 			var k = natKey(n);
 			// (a match first seen without its id, then with it: one entry; the other way round: the one with its id)
 			if (n[0] && by["t" + n[2] + "h" + n[1]]) delete by["t" + n[2] + "h" + n[1]];
@@ -333,8 +334,11 @@ var DLRPV = (function () {
 	// per account, from the last withNatives; heroMis(acc) reads it)
 	var HERO_MIS = {};
 	function heroMis(acc) { return HERO_MIS[acc] || null; }
-	function withNatives(acc, list) {
-		var nat = natives(acc), hm = HERO_MIS[acc] = { n: 0, o: 0, mis: [] };
+	// (1.81, user 2026-12-10: the game's Not Scored matches (win 2) come in only with ns set: as M.ns 1 rows, win 0. They
+	// count nowhere but the Matches list (grey rows) and the Stats tab's mode card games, never in win %; every other
+	// caller leaves ns out, so nothing else counts them)
+	function withNatives(acc, list, ns) {
+		var nat = natives(acc).filter(function (n) { return ns || n[6] !== 2; }), hm = HERO_MIS[acc] = { n: 0, o: 0, mis: [] };
 		if (!nat.length) return list;
 		// (start times by hero: the history's and the ones added, so one match the game showed twice is added once)
 		// (build 123: or one hour off with the same length within 3 s: matches from before a daylight saving change. The
@@ -385,7 +389,7 @@ var DLRPV = (function () {
 			(starts[n[1]] || (starts[n[1]] = [])).push([n[2], n[3]]);
 			// (souls: builds <= 103 kept the boxes' thousands as they were (36 for 36k); build 106)
 			var nw = n[7] > 0 && n[7] < 1000 ? n[7] * 1000 : n[7] || 0;
-			add.push([n[0] || -n[2], n[1], n[2], n[3], lp ? 1 : n[4], n[5], n[6], null, null, null, nw, 0, 0, null, 0, 0, 0, 0, 1, lp]);
+			add.push([n[0] || -n[2], n[1], n[2], n[3], lp ? 1 : n[4], n[5], n[6] === 2 ? 0 : n[6], null, null, null, nw, 0, 0, null, 0, 0, 0, 0, 1, lp, n[6] === 2 ? 1 : 0]);
 		});
 		if (!add.length) return list;
 		return list.concat(add).sort(function (a, b) { return b[M.t] - a[M.t]; });
@@ -418,7 +422,7 @@ var DLRPV = (function () {
 	function dayCounts(list) {
 		var by = {};
 		list.forEach(function (m) {
-			if (!m[M.t]) return;
+			if (!m[M.t] || m[M.ns]) return;
 			var k = dayOf(m[M.t]), e = by[k] || (by[k] = [Number(k), 0, 0]);
 			e[1]++;
 			if (m[M.win]) e[2]++;
@@ -435,12 +439,12 @@ var DLRPV = (function () {
 			// game's own, deadlock-api lacks them; M.nat 1 not read, 2 read); van 2 "Vanilla only (Ranked + Unranked)": the
 			// ones Teammates counts (counted). Up to 1.70 van 1 kept only M.nat 1 and van 2 only sbGames' left (f.only))
 			if (f.van && !m[M.nat]) return false;
-			if (f.van === 2 && !counted(m)) return false;
+			if (f.van === 2 && (!counted(m) || m[M.ns])) return false;
 			if (f.mode === "ranked" && m[M.mode] !== 4) return false;
 			if (f.mode === "unranked" && !(m[M.mode] === 1 && m[M.gmode] === 1)) return false;
 			if (f.mode === "other" && (m[M.mode] === 4 || (m[M.mode] === 1 && m[M.gmode] === 1))) return false;
 			if (f.res === "w" && !m[M.win]) return false;
-			if (f.res === "l" && m[M.win]) return false;
+			if (f.res === "l" && (m[M.win] || m[M.ns])) return false;
 			if (f.season && DLRPage.seasonAt(m[M.t]).n !== f.season) return false;
 			return true;
 		});
@@ -515,7 +519,7 @@ var DLRPV = (function () {
 
 	// a row as the game draws it: [match id, hero, start, duration, mode code, win, k, d, a, souls, rank gain (null:
 	// none), note (0, 1 placement, 2 demotion protection, n >= 3: ranked win streak of n), left the match, from the
-	// game only (1: no kills / deaths / assists known)]
+	// game only (1: no kills / deaths / assists known), not scored (1.81: 1, the game's Not Scored, drawn grey)]
 	function row(m, st) {
 		var note = 0, dl = m[M.mode] === 4 ? m[M.delta] : null;
 		if (dl === null && m[M.mode] === 4 && st && st["p" + m[M.t]]) { dl = 0; note = 1; }
@@ -526,7 +530,7 @@ var DLRPV = (function () {
 			else if (m[M.delta] > 0 && st[m[M.id]] >= 3) note = st[m[M.id]];
 		}
 		return [m[M.id], m[M.hero], m[M.t], m[M.dur], modeCode(m), m[M.win], m[M.k], m[M.d], m[M.a], m[M.nw],
-			dl, note, m[M.left], m[M.nat] ? 1 : 0];
+			dl, note, m[M.left], m[M.nat] ? 1 : 0, m[M.ns] ? 1 : 0];
 	}
 
 	function smurf(list, g) {
@@ -595,12 +599,15 @@ var DLRPV = (function () {
 	// mode code] }. f.hero: one hero's games only.
 	var BEST_N = 5;
 	function best(list, f) {
-		var hero = f && f.hero, all = 0, md = { 4: [4, 0, 0, 0, 0, 0, 0], 1: [1, 0, 0, 0, 0, 0, 0], 9: [9, 0, 0, 0, 0, 0, 0], 3: [3, 0, 0, 0, 0, 0, 0] }, pool = [], ph = {};
+		var hero = f && f.hero, all = 0, md = { 4: [4, 0, 0, 0, 0, 0, 0, 0], 1: [1, 0, 0, 0, 0, 0, 0, 0], 9: [9, 0, 0, 0, 0, 0, 0, 0], 3: [3, 0, 0, 0, 0, 0, 0, 0] }, pool = [], ph = {};
 		list.forEach(function (m) {
 			if (hero && m[M.hero] !== hero) return;
-			all++;
 			var c = modeCode(m);
 			if (c === 10) c = 1;
+			// (1.81: a Not Scored match (M.ns, withNatives ns) only adds to its mode card's games ([7]): not in its games /
+			// wins ([1], [2], so not in win %), K/D/A or the best games)
+			if (m[M.ns]) { if (md[c]) md[c][7]++; return; }
+			all++;
 			// (PROBE 1.80: every hero's rows [all, in a mode card, other modes (code: count)], to compare with the game's own
 			// per-hero count (user 2026-12-09: one hero's mode cards fell well short of Played))
 			// (PROBE 1.80 rebuild: [3] deadlock-api rows, [4] game-only rows, [5] same hero + start within 3 min in both
