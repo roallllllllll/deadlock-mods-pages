@@ -357,6 +357,37 @@ var DLRPV = (function () {
 			var c = m.slice(); c[M.ns] = 1; c[M.win] = 0; return c;
 		}) : list.filter(function (m) { return !hit[m[M.id]]; });
 	}
+	// (PROBE 1.85, user 2026-12-10: one hero has ~4 more unranked rows than the game's list, a few are 1-2 games under the
+	// game's Played. hm.sp = [oldest, newest list row start, list rows, rows with no start, rows with no hero];
+	// hm.nh = the game's list rows per hero by "mode/game mode" (+ "n" Not Scored); hm.un = deadlock-api rows inside the
+	// list's span with no list row (same id, start within 2 min any hero, or an hour off with the same length):
+	// [match id, hero, mode code, start, length, win, k, d, a, Not Scored])
+	function listProbe(all, list, hm) {
+		var t0 = 0, t1 = 0, nb = {}, nid = {}, ns0 = 0, nh0 = 0, nh = {};
+		all.forEach(function (n) {
+			n[0] && (nid[n[0]] = 1);
+			if (!(n[2] > 0)) ns0++;
+			else {
+				(!t0 || n[2] < t0) && (t0 = n[2]); n[2] > t1 && (t1 = n[2]);
+				(nb[Math.floor(n[2] / 120)] || (nb[Math.floor(n[2] / 120)] = [])).push(n);
+			}
+			if (!n[1]) nh0++;
+			var o = nh[n[1] || 0] || (nh[n[1] || 0] = {}), k = n[4] + "/" + n[5] + (n[6] === 2 ? "n" : "");
+			o[k] = (o[k] || 0) + 1;
+		});
+		hm.sp = [t0, t1, all.length, ns0, nh0]; hm.nh = nh; hm.un = [];
+		if (!t0) return;
+		function near(t, dur, dst) {
+			for (var j = Math.floor(t / 120) - 1; j <= Math.floor(t / 120) + 1; j++)
+				if ((nb[j] || []).some(function (n) { return Math.abs(n[2] - t) <= 120 && (!dst || (dur > 0 && n[3] > 0 && Math.abs(n[3] - dur) <= 3)); })) return true;
+			return false;
+		}
+		list.forEach(function (m) {
+			if (m[M.nat] || !(m[M.t] >= t0 - 600 && m[M.t] <= t1 + 600) || nid[m[M.id]]) return;
+			if (near(m[M.t], m[M.dur], 0) || near(m[M.t] - 3600, m[M.dur], 1) || near(m[M.t] + 3600, m[M.dur], 1)) return;
+			hm.un.length < 80 && hm.un.push([m[M.id], m[M.hero], modeCode(m), m[M.t], m[M.dur], m[M.win], m[M.k], m[M.d], m[M.a], m[M.ns] ? 1 : 0]);
+		});
+	}
 	function heroMis(acc) { return HERO_MIS[acc] || null; }
 	// (1.81, user 2026-12-10: the game's Not Scored matches (win 2) come in only with ns set: as M.ns 1 rows, win 0. They
 	// count nowhere but the Matches list (grey rows) and the Stats tab's mode card games, never in win %; every other
@@ -367,6 +398,7 @@ var DLRPV = (function () {
 		var all = natives(acc), nat = all.filter(function (n) { return ns || n[6] !== 2; }), hm = HERO_MIS[acc] = { n: 0, o: 0, mis: [], ns: {} };
 		if (!all.length) return list;
 		list = nsApi(all, list, ns, hm);
+		listProbe(all, list, hm);
 		if (!nat.length) return list;
 		// (start times by hero: the history's and the ones added, so one match the game showed twice is added once)
 		// (build 123: or one hour off with the same length within 3 s: matches from before a daylight saving change. The
