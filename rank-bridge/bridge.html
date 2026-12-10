@@ -1058,13 +1058,15 @@ var jobs = {
 			job.send({ k: "done", n: n }, 1);
 		} else if (part === "hs") {
 			// (1.90) the game's own per-hero numbers the mod read on the profile (dlr_hs: {t, h: {hero: [games, wins, kills,
-			// assists, souls, hero damage, objective damage, healing]}, g / w: the game's Played / wins then}), kept on this
+			// assists, souls, hero damage, objective damage, healing]}, g / w: the game's Played / wins then, pt: last partial
+			// read, sm: the heroes add up to g / w, rc: the profile's recent matches then}), kept on this
 			// computer per account, so Vanilla shows at once after a restart. put=<entry> keeps one; without it the kept one
 			// comes back ("hs" parts, then done with t, g, w)
 			var HSP = "dlr_pv_hsv1_", hk = HSP + acc, hput = null;
 			try { hput = JSON.parse(P.get("put") || "null"); } catch (x) { hput = null; }
 			if (hput && hput.h && typeof hput.h === "object") {
-				DLRPage.write(hk, { e: { t: Number(hput.t) || Date.now(), h: hput.h, g: Number(hput.g) || 0, w: Number(hput.w) || 0 } });
+				DLRPage.write(hk, { e: { t: Number(hput.t) || Date.now(), pt: Number(hput.pt) || 0, h: hput.h, g: Number(hput.g) || 0, w: Number(hput.w) || 0,
+					sm: hput.sm ? 1 : 0, rc: Array.isArray(hput.rc) ? hput.rc.slice(0, 12) : [] } });
 				// (newest HS_MAX accounts)
 				try {
 					var hks = [];
@@ -1077,7 +1079,7 @@ var jobs = {
 			var hkept = DLRPage.read(hk), he = hkept && hkept.e;
 			if (!he || !he.h) return job.send({ k: "done" }, 1);
 			job.sendMap("hs", he.h, 0);
-			job.send({ k: "done", t: he.t, g: he.g || 0, w: he.w || 0 }, 1);
+			job.send({ k: "done", t: he.t, pt: he.pt || 0, g: he.g || 0, w: he.w || 0, sm: he.sm || 0, rc: he.rc || [] }, 1);
 		} else if (part === "items") {
 			// the shop's cards of some items (part=items&lang=&ids=)
 			var iids = String(P.get("ids") || "").split(",").filter(function (x) { return /^\d+$/.test(x); }).slice(0, 60);
