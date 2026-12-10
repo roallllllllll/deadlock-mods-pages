@@ -406,7 +406,7 @@ var DLRPV = (function () {
 	// (1.87, user 2026-12-10) the games the game's per-hero Played counts (1.82-1.86 probes): ranked / unranked /
 	// placement / Street Brawl, not low priority, not bots. 1.88 (1.86 probe, user 2026-12-10): Not Scored ones count in
 	// every mode unless they ended at about 2 min (NS_SHORT: those all last 121 s; fit Drifter, Billy, Kelvin, Mina,
-	// Apollo exactly); matches the player left early (M.left, deadlock-api) don't count (Wraith's one left match made it
+	// Apollo exactly); matches the player left early (M.left, deadlock-api) don't count (one left-early match made a hero
 	// one over; one case, *unverified*). Rows from withNatives with ns
 	var NS_SHORT = 125;
 	function played(m) {
