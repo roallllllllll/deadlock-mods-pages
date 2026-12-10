@@ -1197,7 +1197,8 @@ var DLRPV = (function () {
 	// (M.nat 1) get theirs estimated from that hero's deaths a minute in wins (or in losses), shrunk towards the
 	// player's all-hero rate by DM_PRIOR games (the real game-only ones help that rate). { h: { hero: [win deaths, win
 	// games, loss deaths, loss games, win secs, loss secs, nat games, nat wins, nat est. deaths ×10, kills + assists of
-	// the deadlock-api games, known nat win games, known nat win deaths, known nat loss games, known nat loss deaths] },
+	// the deadlock-api games, known nat win games, known nat win deaths, known nat loss games, known nat loss deaths, Street Brawl [14]-[17],
+	// non-bot secs, newest non-bot start, Played games, non-bot games (1.89)] },
 	// a: [the same, all heroes], c: [hero-stats games (-1 without hs), history normal games, history bot games] }
 	// (1.87: the games the game's per-hero Played counts, played(): ranked / unranked / placement / Street Brawl, Not
 	// Scored ones over 2 min (1.88; list from withNatives with ns), no bots, no low priority, not left early (1.88); up
@@ -1206,7 +1207,7 @@ var DLRPV = (function () {
 	var DM_PRIOR = 10;
 	function deathModel(list, hs) {
 		var by = {}, all = z14(), nat = [], bots = 0, norm = 0, tr = {}, ta = [0, 0, 0, 0, 0, 0], trS = {}, taS = [0, 0, 0, 0, 0, 0];
-		function z14() { return [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]; }
+		function z14() { return [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]; }
 		function row(h) { return by[h] || (by[h] = z14()); }
 		// (1.87, user 2026-12-10: fewer deaths in Street Brawl: its games learn their own rates (trS / taS) and add to
 		// [14]-[17] (Street Brawl games with real deaths: win deaths, win games, loss deaths, loss games), which dlr_pv
@@ -1227,6 +1228,13 @@ var DLRPV = (function () {
 			if (!m[M.nat] && m[M.gmode] === 1 && m[M.mode] === 3) bots++;
 			// (1.87, user 2026-12-10: the games Played counts (played: Street Brawl and Not Scored Street Brawl too, no low
 			// priority); up to 1.86 counted only, so every Street Brawl game was an estimate with no row to load)
+			// (1.89, user 2026-12-10: Heroes tab Time played / Last played on Vanilla. Time counts every mode but bots,
+			// deadlock-api's rows and the game's: [18] seconds, [21] games, [19] newest start; [20] the games Played counts)
+			if (modeCode(m) !== 3) {
+				var rt = row(m[M.hero]);
+				[rt, all].forEach(function (x) { x[18] += m[M.dur] || 0; x[21]++; if (m[M.t] > x[19]) x[19] = m[M.t]; });
+				if (played(m)) { rt[20]++; all[20]++; }
+			}
 			if (!played(m)) return;
 			if (m[M.nat] === 2 && typeof m[M.d] === "number") {
 				var r2 = row(m[M.hero]), o2 = m[M.win] ? 10 : 12;
