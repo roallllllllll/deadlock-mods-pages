@@ -382,7 +382,7 @@ var DLRPage = (function () {
 		return p;
 	}
 
-	// an API colour mixed 35% toward white, so dark tiers stay readable on the see-through background
+	// an API color mixed 35% toward white, so dark tiers stay readable on the see-through background
 	function lift(color) {
 		var v = parseInt(String(color || "#ffffff").slice(1), 16);
 		return "#" + [16, 8, 0].map(function (sh) {

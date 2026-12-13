@@ -352,7 +352,7 @@ var DLRPV = (function () {
 		}) : list.filter(function (m) { return !hit[m[M.id]]; });
 	}
 	// (1.81, user 2026-12-10: the game's Not Scored matches (win 2) come in only with ns set: as M.ns 1 rows, win 0. They
-	// count nowhere but the Matches list (grey rows) and the Stats tab's mode card games, never in win %; every other
+	// count nowhere but the Matches list (gray rows) and the Stats tab's mode card games, never in win %; every other
 	// caller leaves ns out, so nothing else counts them)
 	// (1.84, user 2026-12-10: a deadlock-api row the game's list calls Not Scored (same id, or start within 2 min and length
 	// within 3 s) is Not Scored too: with ns a copy with M.ns 1 / win 0, without ns left out)
@@ -541,7 +541,7 @@ var DLRPV = (function () {
 
 	// a row as the game draws it: [match id, hero, start, duration, mode code, win, k, d, a, souls, rank gain (null:
 	// none), note (0, 1 placement, 2 demotion protection, n >= 3: ranked win streak of n), left the match, from the
-	// game only (1: no kills / deaths / assists known), not scored (1.81: 1, the game's Not Scored, drawn grey)]
+	// game only (1: no kills / deaths / assists known), not scored (1.81: 1, the game's Not Scored, drawn gray)]
 	function row(m, st) {
 		var note = 0, dl = m[M.mode] === 4 ? m[M.delta] : null;
 		if (dl === null && m[M.mode] === 4 && st && st["p" + m[M.t]]) { dl = 0; note = 1; }
@@ -1194,7 +1194,7 @@ var DLRPV = (function () {
 	// The death model for the Vanilla Stats KDA (the game shows no deaths): per hero, from deadlock-api's history,
 	// deaths and games and seconds split by win / loss, then the game's own matches deadlock-api lacks (M.nat). Those with
 	// the K/D/A the mod read from their scoreboard (withKda: M.nat 2; build 151) count with their real deaths; the rest
-	// (M.nat 1) get theirs estimated from that hero's deaths a minute in wins (or in losses), shrunk towards the
+	// (M.nat 1) get theirs estimated from that hero's deaths a minute in wins (or in losses), shrunk toward the
 	// player's all-hero rate by DM_PRIOR games (the real game-only ones help that rate). { h: { hero: [win deaths, win
 	// games, loss deaths, loss games, win secs, loss secs, nat games, nat wins, nat est. deaths ×10, kills + assists of
 	// the deadlock-api games, known nat win games, known nat win deaths, known nat loss games, known nat loss deaths, Street Brawl [14]-[17],
@@ -1251,8 +1251,8 @@ var DLRPV = (function () {
 			r[9] += ka; all[9] += ka;
 			learn(m);
 		});
-		// deaths a second in wins (o 0) or losses (o 2): the hero's, shrunk towards the all-hero rate
-		// (1.87: sb: from Street Brawl games (the hero's, shrunk towards the player's Street Brawl rate); none known: the normal rate)
+		// deaths a second in wins (o 0) or losses (o 2): the hero's, shrunk toward the all-hero rate
+		// (1.87: sb: from Street Brawl games (the hero's, shrunk toward the player's Street Brawl rate); none known: the normal rate)
 		function rate(h, o, sb) {
 			var T = tr, A = ta;
 			if (sb && taS[o + 1] > 0) { T = trS; A = taS; }
@@ -1395,7 +1395,7 @@ var DLRPV = (function () {
 		return o;
 	}
 	// 1.60 rebuild (user 2026-12-09): a game-only match's K/D/A estimated (the game's own rows have none): that hero's
-	// kills, deaths, assists a second in wins (or in losses), shrunk towards the all-hero rate by DM_PRIOR games, times
+	// kills, deaths, assists a second in wins (or in losses), shrunk toward the all-hero rate by DM_PRIOR games, times
 	// its length (or the usual length). Rates from every counted game with real K/D/A in list. -> function(m) -> [k, d, a]
 	function kdaRates(list) {
 		var tr = {}, ta = z10();

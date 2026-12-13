@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=83770f3df8"></script><script src="playstyle.js?v=35b1800f2a"></script><script src="pvdata.js?v=7b0e9c1615"></script><script>
+<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=5e4856adc4"></script><script src="playstyle.js?v=35b1800f2a"></script><script src="pvdata.js?v=9819e19546"></script><script>
 // Bridge page of the Deadlock rank mod, opened by the game in a hidden HTML panel (the game's HTML panels only open
 // http(s) pages, so it is hosted on GitHub Pages):
 //   bridge.html#job=<profile|ranks|allbadges|party>&p=<title prefix>&q=<request id>&acc=<account>|accs=<accounts>|f=..&e=..
@@ -966,7 +966,7 @@ var jobs = {
 				// (1.64: the Matches tab's Vanilla line: [loaded, not loaded] game-only matches of this filter)
 				var vnc = null;
 				if (f.van) { try { vnc = DLRPV.vanCounts(acc, h0.d || [], sbKept(), kdaFor(acc, vkda), f); } catch (x) { vnc = null; } }
-				// (1.81: d may hold the game's Not Scored matches (row [20], withNatives ns): listed (grey), counted nowhere else)
+				// (1.81: d may hold the game's Not Scored matches (row [20], withNatives ns): listed (gray), counted nowhere else)
 				function emit(dn, stage, fin, pre) {
 					var d = dn.filter(function (m) { return !m[20]; });
 					var dv = f.van ? DLRPV.withKda(dn, kdaFor(acc, vkda)) : dn;
