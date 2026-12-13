@@ -767,6 +767,7 @@ var jobs = {
 		}
 		var oldHistory = storedHistory(acc);
 		if (saved.t) give({ k: "t", d: saved.t, full: saved.full });
+		if (saved.u) give({ k: "u", d: saved.u });
 		if (saved.p) give({ k: "p", d: saved.p });
 		if (saved.g) give({ k: "g", d: saved.g });
 		if (saved.pk) give({ k: "pk", d: saved.pk });
@@ -846,12 +847,14 @@ var jobs = {
 		// the history the mod's profile page keeps on disk too (one taken in the last PROFILE_MH_FRESH_MS counts as
 		// fresh, so a player met again soon costs no look-up, and his profile opens at once)
 		var history = DLRPV.history(acc, true, PROFILE_MH_FRESH_MS).then(function (h) {
-			var all = h.d, M = DLRPV.M, t = [0, 0, 0];
+			var all = h.d, M = DLRPV.M, t = [0, 0, 0], u = [0, 0];
 			all.forEach(function (m) {
 				if (!DLRPV.counted(m)) return;
 				t[0]++;
 				t[1] += m[M.win] ? 1 : 0;
 				t[2] += m[M.lh] || 0;
+				// (1.94 rebuild 24, user 2026-12-13: unranked games and wins apart, for the smurf mark's unranked check)
+				if (m[M.mode] === 1) { u[0]++; u[1] += m[M.win] ? 1 : 0; }
 			});
 			// the start of the first match deadlock-api knows of him
 			var first = 0;
@@ -865,6 +868,9 @@ var jobs = {
 			saved.full = 1;
 			store(acc, saved);
 			give({ k: "t", d: t, full: 1 });
+			saved.u = u;
+			store(acc, saved);
+			give({ k: "u", d: u });
 			var points = rankPoints(all);
 			storeHistory(acc, points);
 			give({ k: "h", d: points.length });
