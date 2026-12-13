@@ -389,19 +389,27 @@ var DLRPage = (function () {
 	};
 })();
 
-// Text outline (the game adds &ol=1 when the profile's "Text outline" is on): SVG text gets a 1.5 px black stroke
-// under its fill, page text a tight 2-layer shadow (hover boxes are divs). Follows hash changes.
+// Page styles switched by the job, following hash changes:
+// - &ol=1, Text outline (the profile's switch): SVG text gets a 1.5 px black stroke under its fill, page text a tight
+//   2-layer shadow (hover boxes are divs). Shows only on a panel without screen blend (it hides black).
+// - &tb=1 (1.95 rebuild 2 probe): no page background, for a panel without screen blend.
 (function () {
-	var RULES = "text,tspan{paint-order:stroke fill;stroke:#000;stroke-width:1.5px;stroke-linejoin:round}" +
-		"body,div,span,p,td,th,b,i,a,label{text-shadow:0 0 1px #000,0 0 1px #000}";
+	var STYLES = {
+		dlrOutline: ["ol", "text,tspan{paint-order:stroke fill;stroke:#000;stroke-width:1.5px;stroke-linejoin:round}" +
+			"body,div,span,p,td,th,b,i,a,label{text-shadow:0 0 1px #000,0 0 1px #000}"],
+		dlrClear: ["tb", "html,body{background:transparent!important}"]
+	};
 	function sync() {
-		var want = DLRPage.params().get("ol") === "1", el = document.getElementById("dlrOutline");
-		if (want === !!el) return;
-		if (el) { el.parentNode.removeChild(el); return; }
-		el = document.createElement("style");
-		el.id = "dlrOutline";
-		el.textContent = RULES;
-		(document.head || document.documentElement).appendChild(el);
+		var p = DLRPage.params();
+		Object.keys(STYLES).forEach(function (id) {
+			var want = p.get(STYLES[id][0]) === "1", el = document.getElementById(id);
+			if (want === !!el) return;
+			if (el) { el.parentNode.removeChild(el); return; }
+			el = document.createElement("style");
+			el.id = id;
+			el.textContent = STYLES[id][1];
+			(document.head || document.documentElement).appendChild(el);
+		});
 	}
 	try { sync(); window.addEventListener("hashchange", sync); } catch (e) { }
 })();
