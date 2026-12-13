@@ -6,130 +6,167 @@ svg { display: block; }
 <body>
 <script src="shared.js?v=6aac9f576f"></script>
 <script>
-// Heroes / teammates tab of the profile page: heroes.html#acc=<account>&p=<title prefix>&q=<request id>
-//   &lang=<game language>&h=<"Heroes">&m=<"Teammates">&g=<"Games">
-// Left: the player's most played heroes (games, win rate, KDA). Right: who they queue with most (deadlock-api's
-// same_party mates: games together, win rate together). Drawn on black like the other chart pages.
-var token = 0;
-var ROWS = 5;
-var HEROES_MS = 7 * 24 * 3600 * 1000, PLAYER_MS = 30 * 60 * 1000;
+// Heroes and teammates of the old profile page. 1.95 rebuild 6: own code, the game's colors.
+// Job in the hash (shared.js params):
+//   acc   account id                         p, q  title prefix, job id (DLRPage.tell)
+//   lang  game language (hero names)         h, m, g  "Heroes", "Teammates", "Games" in that language
+// Two columns of up to 5 rows: the most played heroes (games, win rate, KDA) and the people played with most in a
+// party (games and win rate together). Title back: ready, empty (neither list has a row) or error.
+var job = 0;
 
-// hero id -> [name, small picture] in the game's language, kept a week (the full list is ~2 MB)
-function heroNames(lang) {
-	var key = "dlr_heroes_" + lang, kept = DLRPage.read(key, HEROES_MS);
-	if (kept) return Promise.resolve(kept.m);
+var ROWS = 5;
+var KEEP_HEROES = 7 * 24 * 3600 * 1000, KEEP_PLAYER = 30 * 60 * 1000;
+var MATES_MIN = 5;       // plain same-team fallback: only people met this often
+var CREAM = "#ffefd7", SOFT = "#c4c9d0", WIN = "#6ee8a8", LOSS = "#ff8a8a";
+var FONT = "Radiance, Segoe UI, sans-serif";
+
+// ---------- data ----------
+
+// hero id -> [name, small icon url], in the game's language; English when that language fails
+function heroIndex(lang) {
+	var key = "dlr_heroes_" + lang, hit = DLRPage.read(key, KEEP_HEROES);
+	if (hit) return Promise.resolve(hit.m);
 	return DLRPage.get("/v1/assets/heroes?language=" + encodeURIComponent(lang) + "&only_active=true").then(function (list) {
 		var m = {};
 		(list || []).forEach(function (h) {
-			var img = h.images || {};
-			m[h.id] = [h.name || "", img.icon_image_small_webp || img.icon_image_small || ""];
+			var pic = h.images || {};
+			m[h.id] = [h.name || "", pic.icon_image_small_webp || pic.icon_image_small || ""];
 		});
 		DLRPage.write(key, { m: m });
 		return m;
-	}, function () { return lang !== "english" ? heroNames("english") : {}; });
+	}, function () {
+		return lang === "english" ? {} : heroIndex("english");
+	});
 }
 
-// { heroes: [[id, games, wins, k, d, a], ...], mates: [[account, games, wins, name, avatar], ...] }, kept half an hour
-function load(acc) {
-	var FALLBACK_MIN = 5, key = "dlr_hp2_" + acc, kept = DLRPage.read(key, PLAYER_MS);
-	if (kept) return Promise.resolve(kept.d);
-	var heroes = DLRPage.get("/v1/players/hero-stats?account_ids=" + acc + "&game_mode=normal").then(function (list) {
-		return (list || []).filter(function (h) { return h.matches_played > 0; })
-			.sort(function (a, b) { return b.matches_played - a.matches_played; })
-			.slice(0, ROWS)
-			.map(function (h) { return [h.hero_id, h.matches_played, h.wins || 0, h.kills || 0, h.deaths || 0, h.assists || 0]; });
-	});
-	// (deadlock-api's party flag is missing for some accounts' matches: same_party=true answers [] for them. Then the
-	// plain same-team list is used, keeping only people met FALLBACK_MIN+ times, as pvdata.js loadMates does)
-	var mates = DLRPage.get("/v1/players/" + acc + "/mate-stats?same_party=true&min_matches_played=2").then(function (list) {
-		if ((list || []).length) return list;
-		return DLRPage.get("/v1/players/" + acc + "/mate-stats?min_matches_played=" + FALLBACK_MIN);
-	}).then(function (list) {
-		var top = (list || []).filter(function (m) { return m.mate_id && m.matches_played > 0; }).sort(function (a, b) { return b.matches_played - a.matches_played; }).slice(0, ROWS);
-		if (!top.length) return [];
-		return DLRPage.get("/v1/players/steam?account_ids=" + top.map(function (m) { return m.mate_id; }).join(",")).then(function (profiles) {
-			var by = {};
-			(profiles || []).forEach(function (p) { by[p.account_id] = p; });
-			return top.map(function (m) {
-				var p = by[m.mate_id] || {};
-				return [m.mate_id, m.matches_played, m.wins || 0, p.personaname || String(m.mate_id), p.avatar || ""];
-			});
-		}, function () {
-			return top.map(function (m) { return [m.mate_id, m.matches_played, m.wins || 0, String(m.mate_id), ""]; });
+function mostPlayed(list) {
+	return (list || []).filter(function (x) { return x.matches_played > 0; })
+		.sort(function (a, b) { return b.matches_played - a.matches_played; })
+		.slice(0, ROWS);
+}
+
+// [[hero id, games, wins, kills, deaths, assists], ...]
+function topHeroes(acc) {
+	return DLRPage.get("/v1/players/hero-stats?account_ids=" + acc + "&game_mode=normal").then(function (list) {
+		return mostPlayed(list).map(function (h) {
+			return [h.hero_id, h.matches_played, h.wins || 0, h.kills || 0, h.deaths || 0, h.assists || 0];
 		});
+	});
+}
+
+// [[account, games, wins, name, avatar url], ...]. deadlock-api lacks the party flag on some accounts' matches
+// (same_party=true answers []): then everyone met on the same team MATES_MIN+ times (as pvdata.js loadMates).
+function topMates(acc) {
+	var base = "/v1/players/" + acc + "/mate-stats?";
+	return DLRPage.get(base + "same_party=true&min_matches_played=2").then(function (list) {
+		return list && list.length ? list : DLRPage.get(base + "min_matches_played=" + MATES_MIN);
+	}).then(function (list) {
+		var top = mostPlayed((list || []).filter(function (x) { return x.mate_id; }));
+		if (!top.length) return [];
+		function rows(byId) {
+			return top.map(function (x) {
+				var p = byId[x.mate_id] || {};
+				return [x.mate_id, x.matches_played, x.wins || 0, p.personaname || String(x.mate_id), p.avatar || ""];
+			});
+		}
+		var ids = top.map(function (x) { return x.mate_id; }).join(",");
+		return DLRPage.get("/v1/players/steam?account_ids=" + ids).then(function (profiles) {
+			var byId = {};
+			(profiles || []).forEach(function (p) { byId[p.account_id] = p; });
+			return rows(byId);
+		}, function () { return rows({}); });
 	}, function () { return []; });
-	return Promise.all([heroes, mates]).then(function (r) {
+}
+
+// { heroes, mates }, kept half an hour
+function load(acc) {
+	var key = "dlr_hp2_" + acc, hit = DLRPage.read(key, KEEP_PLAYER);
+	if (hit) return Promise.resolve(hit.d);
+	return Promise.all([topHeroes(acc), topMates(acc)]).then(function (r) {
 		var d = { heroes: r[0], mates: r[1] };
 		DLRPage.write(key, { d: d });
 		return d;
 	});
 }
 
-var MUTED = "#c4c9d0", GOOD = "#6ee8a8", BAD = "#ff8a8a";
+// ---------- drawing ----------
 
-function rateColor(r) {
-	return r >= 0.55 ? GOOD : r <= 0.45 ? BAD : "#ffefd7";
+function tag(name, attrs, body) {
+	var s = "<" + name;
+	Object.keys(attrs).forEach(function (k) { s += " " + k + '="' + attrs[k] + '"'; });
+	return body === undefined ? s + "/>" : s + ">" + body + "</" + name + ">";
 }
 
-// a name cut to fit about px pixels at 13px
-function cut(s, px) {
-	s = String(s || "");
-	var max = Math.max(4, Math.floor(px / 7.2));
-	return s.length > max ? s.slice(0, max - 1) + "…" : s;
+function rateColor(rate) {
+	return rate >= 0.55 ? WIN : rate <= 0.45 ? LOSS : CREAM;
 }
 
-function draw(d, names, P) {
-	var W = Math.max(320, window.innerWidth || 900), H = Math.max(90, window.innerHeight || 134);
-	var esc = DLRPage.esc, r2 = DLRPage.r2;
-	var colW = (W - 30) / 2, top = 18, rowH = Math.min(26, (H - top - 4) / ROWS), icon = Math.min(22, rowH - 3);
-	var s = ['<svg xmlns="http://www.w3.org/2000/svg" width="' + W + '" height="' + H + '" font-family="Radiance, Segoe UI, sans-serif">'];
-	function header(x, title) {
-		s.push('<text x="' + x + '" y="12" fill="' + MUTED + '" font-size="12" font-weight="800" letter-spacing="1.5">' + esc(String(title).toUpperCase()) + "</text>");
-		s.push('<text x="' + r2(x + colW - 150) + '" y="12" fill="' + MUTED + '" font-size="11" font-weight="700" text-anchor="end">' + esc(String(P.get("g") || "Games").toUpperCase()) + "</text>");
-		s.push('<text x="' + r2(x + colW - 92) + '" y="12" fill="' + MUTED + '" font-size="11" font-weight="700" text-anchor="end">WR</text>');
+// text cut to about px pixels at 13px (7.2 px a letter), "…" at the end
+function fit(text, px) {
+	text = String(text || "");
+	var room = Math.max(4, Math.floor(px / 7.2));
+	return text.length > room ? text.slice(0, room - 1) + "…" : text;
+}
+
+function svgOf(d, names, P, W, H) {
+	var r2 = DLRPage.r2, esc = DLRPage.esc, out = [];
+	var colW = (W - 30) / 2, head = 18, rowH = Math.min(26, (H - head - 4) / ROWS), icon = Math.min(22, rowH - 3);
+	// right-aligned columns, from the column's right edge: games, win rate, then the win rate bar
+	var GAMES = 150, RATE = 92, BAR = 84, BAR_W = 40;
+
+	function caption(x, title) {
+		out.push(tag("text", { x: x, y: 12, fill: SOFT, "font-size": 12, "font-weight": 800, "letter-spacing": 1.5 }, esc(String(title).toUpperCase())));
+		out.push(tag("text", { x: r2(x + colW - GAMES), y: 12, fill: SOFT, "font-size": 11, "font-weight": 700, "text-anchor": "end" },
+			esc(String(P.get("g") || "Games").toUpperCase())));
+		out.push(tag("text", { x: r2(x + colW - RATE), y: 12, fill: SOFT, "font-size": 11, "font-weight": 700, "text-anchor": "end" }, "WR"));
 	}
-	function row(x, i, img, name, games, wins, extra) {
-		var y = top + i * rowH, mid = y + rowH / 2, rate = games ? wins / games : 0;
-		if (i % 2 === 0) s.push('<rect x="' + x + '" y="' + r2(y) + '" width="' + r2(colW) + '" height="' + r2(rowH) + '" fill="#fff" fill-opacity="0.04" rx="3"/>');
-		if (img) s.push('<image href="' + esc(img) + '" x="' + (x + 4) + '" y="' + r2(mid - icon / 2) + '" width="' + r2(icon) + '" height="' + r2(icon) + '" preserveAspectRatio="xMidYMid slice"/>');
-		s.push('<text x="' + r2(x + icon + 10) + '" y="' + r2(mid + 4.5) + '" fill="#ffefd7" font-size="13" font-weight="700">' + esc(cut(name, colW - icon - 210)) + "</text>");
-		s.push('<text x="' + r2(x + colW - 150) + '" y="' + r2(mid + 4.5) + '" fill="#ffefd7" font-size="13" font-weight="700" text-anchor="end">' + games + "</text>");
-		s.push('<text x="' + r2(x + colW - 92) + '" y="' + r2(mid + 4.5) + '" fill="' + rateColor(rate) + '" font-size="13" font-weight="800" text-anchor="end">' + Math.round(rate * 100) + "%</text>");
-		// win rate bar
-		var bx = x + colW - 84, bw = 40;
-		s.push('<rect x="' + r2(bx) + '" y="' + r2(mid - 2) + '" width="' + bw + '" height="4" fill="#fff" fill-opacity="0.12" rx="2"/>');
-		s.push('<rect x="' + r2(bx) + '" y="' + r2(mid - 2) + '" width="' + r2(bw * Math.min(1, rate)) + '" height="4" fill="' + rateColor(rate) + '" rx="2"/>');
-		if (extra) s.push('<text x="' + r2(x + colW - 4) + '" y="' + r2(mid + 4) + '" fill="' + MUTED + '" font-size="11" font-weight="700" text-anchor="end">' + esc(extra) + "</text>");
+
+	function line(x, i, pic, name, games, wins, side) {
+		var y = head + i * rowH, mid = y + rowH / 2, base = r2(mid + 4.5), rate = games ? wins / games : 0, col = rateColor(rate);
+		if (i % 2 === 0) out.push(tag("rect", { x: x, y: r2(y), width: r2(colW), height: r2(rowH), fill: "#fff", "fill-opacity": 0.04, rx: 3 }));
+		if (pic) out.push(tag("image", { href: esc(pic), x: x + 4, y: r2(mid - icon / 2), width: r2(icon), height: r2(icon), preserveAspectRatio: "xMidYMid slice" }));
+		out.push(tag("text", { x: r2(x + icon + 10), y: base, fill: CREAM, "font-size": 13, "font-weight": 700 }, esc(fit(name, colW - icon - 210))));
+		out.push(tag("text", { x: r2(x + colW - GAMES), y: base, fill: CREAM, "font-size": 13, "font-weight": 700, "text-anchor": "end" }, games));
+		out.push(tag("text", { x: r2(x + colW - RATE), y: base, fill: col, "font-size": 13, "font-weight": 800, "text-anchor": "end" }, Math.round(rate * 100) + "%"));
+		var bx = r2(x + colW - BAR), by = r2(mid - 2);
+		out.push(tag("rect", { x: bx, y: by, width: BAR_W, height: 4, fill: "#fff", "fill-opacity": 0.12, rx: 2 }));
+		out.push(tag("rect", { x: bx, y: by, width: r2(BAR_W * Math.min(1, rate)), height: 4, fill: col, rx: 2 }));
+		if (side) out.push(tag("text", { x: r2(x + colW - 4), y: r2(mid + 4), fill: SOFT, "font-size": 11, "font-weight": 700, "text-anchor": "end" }, esc(side)));
 	}
-	header(6, P.get("h") || "Heroes");
+
+	var left = 6, right = 24 + colW;
+	caption(left, P.get("h") || "Heroes");
 	d.heroes.forEach(function (h, i) {
-		var n = names[h[0]] || ["#" + h[0], ""], kda = (h[3] + h[5]) / Math.max(1, h[4]);
-		row(6, i, n[1], n[0], h[1], h[2], "KDA " + kda.toFixed(1));
+		var hero = names[h[0]] || ["#" + h[0], ""];
+		line(left, i, hero[1], hero[0], h[1], h[2], "KDA " + ((h[3] + h[5]) / Math.max(1, h[4])).toFixed(1));
 	});
-	var mx = 24 + colW;
-	header(mx, P.get("m") || "Teammates");
-	d.mates.forEach(function (m, i) { row(mx, i, m[4], m[3], m[1], m[2], ""); });
-	if (!d.mates.length) s.push('<text x="' + r2(mx + 6) + '" y="' + r2(top + rowH / 2 + 4) + '" fill="' + MUTED + '" font-size="13" font-weight="700">—</text>');
-	s.push("</svg>");
-	document.body.innerHTML = s.join("");
+	caption(right, P.get("m") || "Teammates");
+	d.mates.forEach(function (m, i) { line(right, i, m[4], m[3], m[1], m[2], ""); });
+	if (!d.mates.length) out.push(tag("text", { x: r2(right + 6), y: r2(head + rowH / 2 + 4), fill: SOFT, "font-size": 13, "font-weight": 700 }, "—"));
+	return tag("svg", { xmlns: "http://www.w3.org/2000/svg", width: W, height: H, "font-family": FONT }, out.join(""));
 }
 
-function start() {
-	var P = DLRPage.params(), acc = P.get("acc") || "", lang = P.get("lang") || "english", mine = ++token;
+function show(d, names, P) {
+	var W = Math.max(320, window.innerWidth || 900), H = Math.max(90, window.innerHeight || 134);
+	document.body.innerHTML = svgOf(d, names, P, W, H);
+}
+
+function run() {
+	var P = DLRPage.params(), acc = P.get("acc") || "", mine = ++job;
 	document.body.innerHTML = "";
 	if (!/^\d+$/.test(acc)) return DLRPage.tell(P, "error");
-	Promise.all([load(acc), heroNames(lang)]).then(function (r) {
-		if (mine !== token) return;
+	Promise.all([load(acc), heroIndex(P.get("lang") || "english")]).then(function (r) {
+		if (mine !== job) return;
 		if (!r[0].heroes.length && !r[0].mates.length) return DLRPage.tell(P, "empty");
-		var redraw = function () { if (mine === token) draw(r[0], r[1], P); };
+		var redraw = function () { if (mine === job) show(r[0], r[1], P); };
 		redraw();
 		window.onresize = redraw;
 		DLRPage.tell(P, "ready");
 	}, function () {
-		if (mine === token) DLRPage.tell(P, "error");
+		if (mine === job) DLRPage.tell(P, "error");
 	});
 }
 
-window.addEventListener("hashchange", start);
-start();
+window.addEventListener("hashchange", run);
+run();
 </script>

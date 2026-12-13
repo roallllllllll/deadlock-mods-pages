@@ -1,180 +1,227 @@
-// Data side of the playstyle radar (playstyle.html and the profile page's "playstyle" tab): six axes, each where the
-// player's average of the last 30 days sits among everyone's averages of those days (0-100, 50 = the middle). Early
-// impact: souls and kills + assists at 10:00 against the community at 10:00. A player with no match in 30 days is
-// shown with all his matches against the same community (all: 1).
-var DAY = 86400, WINDOW_DAYS = 30, EARLY_S = 600;
-var COMMUNITY_MS = 6 * 3600 * 1000, PLAYER_MS = 30 * 60 * 1000;
-var MODES = "&match_mode=ranked,unranked";
-// clockwise from the top
-var AXES = ["player_damage_per_min", "net_worth_per_min", "player_damage_taken_per_min", "player_healing_per_min", null, "boss_damage_per_min"];
-var CURVE_FIELDS = ["net_worth_avg", "net_worth_std", "kills_avg", "kills_std", "assists_avg", "assists_std"];
+// DLRStyle: the numbers behind the Playstyle radar (playstyle.html on the old profile, the bridge's "style" job on
+// the new one). 1.95 rebuild 6: own code.
+//
+// Six axes, clockwise from the top: Damage, Farming, Tank, Support, Early impact, Pusher. Each is a 0-100 score:
+// where the player's average over the last 30 days sits among every player's averages over the same days (50 = the
+// middle). Early impact compares souls and kills + assists at 10:00 with the community's at 10:00 (normal curve).
+// No match in 30 days: the player's per-hero stats of all time instead (no Support or Early impact there), all = 1.
+//
+// DLRStyle.load(acc[, now])
+//   -> { sc: [6 scores or null], all: 0 | 1, pv: [6 scores of days 60..30 ago, or null] | null }
+//   now = true skips pv (the trend arrows), saving two requests.
+var DLRStyle = (function () {
+	"use strict";
 
-function since() {
-	return Math.floor(Date.now() / 1000 / DAY) * DAY - WINDOW_DAYS * DAY;
-}
+	var DAY_S = 86400, SPAN_DAYS = 30, TEN_MIN = 600;
+	var KEEP_COMMUNITY = 6 * 3600 * 1000, KEEP_PLAYER = 30 * 60 * 1000;
+	var MODES = "match_mode=ranked,unranked";
+	// metric per axis; null = Early impact, worked out from the curves
+	var AXIS_METRIC = ["player_damage_per_min", "net_worth_per_min", "player_damage_taken_per_min",
+		"player_healing_per_min", null, "boss_damage_per_min"];
+	var CURVE_KEYS = ["net_worth_avg", "net_worth_std", "kills_avg", "kills_std", "assists_avg", "assists_std"];
+	// metric -> /players/hero-stats field (all-time fallback)
+	var HERO_KEY = { player_damage_per_min: "damage_per_min", net_worth_per_min: "networth_per_min",
+		player_damage_taken_per_min: "damage_taken_per_min", boss_damage_per_min: "obj_damage_per_min" };
+	var PCT_AT = [1, 5, 10, 25, 50, 75, 90, 95, 99];
 
-// only what the radar needs is kept: the 5 metrics, the curve samples around 10:00
-function slimMetrics(d) {
-	var out = {};
-	AXES.forEach(function (f) { if (f && d && d[f]) out[f] = d[f]; });
-	return out;
-}
+	// ---------- time windows ----------
 
-function slimCurve(list) {
-	var pts = (list || []).filter(function (p) { return p && typeof p.game_time === "number"; }).sort(function (a, b) { return a.game_time - b.game_time; });
-	var keep = [];
-	for (var i = 0; i < pts.length; i++) {
-		var near = pts[i].game_time <= EARLY_S ? (pts[i + 1] && pts[i + 1].game_time >= EARLY_S) : (pts[i - 1] && pts[i - 1].game_time <= EARLY_S);
-		if (!near && pts[i].game_time !== EARLY_S) continue;
-		var e = { game_time: pts[i].game_time };
-		CURVE_FIELDS.forEach(function (f) { e[f] = pts[i][f]; });
-		keep.push(e);
+	// start of the 30-day window: midnight UTC, 30 days back
+	function windowStart() {
+		return Math.floor(Date.now() / 1000 / DAY_S) * DAY_S - SPAN_DAYS * DAY_S;
 	}
-	return keep;
-}
 
-function cached(key, ttl, load) {
-	var c = DLRPage.read(key, ttl);
-	if (c) return Promise.resolve(c.d);
-	return load().then(function (d) {
-		DLRPage.write(key, { d: d });
-		return d;
-	}, function (e) {
-		// an old copy beats nothing
-		var old = DLRPage.read(key);
-		return old ? old.d : Promise.reject(e);
-	});
-}
+	function range(from, to) {
+		return "&min_unix_timestamp=" + from + (to ? "&max_unix_timestamp=" + to : "");
+	}
 
-function community() {
-	var t = "&min_unix_timestamp=" + since();
-	return Promise.all([
-		cached("dlr_ps_comm", COMMUNITY_MS, function () { return DLRPage.get("/v1/analytics/player-stats/metrics?" + MODES.slice(1) + t, "analytics").then(slimMetrics); }),
-		cached("dlr_ps_curve", COMMUNITY_MS, function () { return DLRPage.get("/v1/analytics/player-performance-curve?resolution=0" + MODES + t, "analytics").then(slimCurve); })
-	]);
-}
+	// ---------- trimming the answers (only this is kept in storage) ----------
 
-function hasData(m) {
-	return AXES.some(function (f) { return f && m[f] && typeof m[f].avg === "number"; });
-}
+	function keepMetrics(d) {
+		var out = {};
+		AXIS_METRIC.forEach(function (k) {
+			if (k && d && d[k]) out[k] = d[k];
+		});
+		return out;
+	}
 
-function player(acc) {
-	function window_(t) {
+	// the curve samples on both sides of 10:00 (and any at 10:00 itself)
+	function keepCurve(list) {
+		var pts = (list || []).filter(function (p) { return p && typeof p.game_time === "number"; });
+		pts.sort(function (a, b) { return a.game_time - b.game_time; });
+		var out = [];
+		pts.forEach(function (p, i) {
+			var t = p.game_time, prev = pts[i - 1], next = pts[i + 1];
+			var keep = t === TEN_MIN ||
+				(t < TEN_MIN && next && next.game_time >= TEN_MIN) ||
+				(t > TEN_MIN && prev && prev.game_time <= TEN_MIN);
+			if (!keep) return;
+			var e = { game_time: t };
+			CURVE_KEYS.forEach(function (k) { e[k] = p[k]; });
+			out.push(e);
+		});
+		return out;
+	}
+
+	// ---------- loading ----------
+
+	// kept copy younger than ttl, else load and keep; a failed load falls back to any kept copy
+	function kept(key, ttl, load) {
+		var hit = DLRPage.read(key, ttl);
+		if (hit) return Promise.resolve(hit.d);
+		return load().then(function (d) {
+			DLRPage.write(key, { d: d });
+			return d;
+		}, function (err) {
+			var old = DLRPage.read(key);
+			if (old) return old.d;
+			throw err;
+		});
+	}
+
+	function metrics(who, span) {
+		return DLRPage.get("/v1/analytics/player-stats/metrics?" + who + MODES + span, "analytics").then(keepMetrics);
+	}
+
+	function curve(who, span) {
+		return DLRPage.get("/v1/analytics/player-performance-curve?resolution=0&" + who + MODES + span, "analytics")
+			.then(keepCurve);
+	}
+
+	// one player's [metrics, curve] in a span; a missing curve only empties Early impact
+	function playerSpan(acc, span) {
+		var who = "account_ids=" + acc + "&";
+		return Promise.all([metrics(who, span), curve(who, span).catch(function () { return []; })]);
+	}
+
+	function anyAxis(m) {
+		return AXIS_METRIC.some(function (k) { return k && m[k] && typeof m[k].avg === "number"; });
+	}
+
+	// everyone's [metrics, curve] of the window
+	function community() {
+		var span = range(windowStart());
 		return Promise.all([
-			DLRPage.get("/v1/analytics/player-stats/metrics?account_ids=" + acc + MODES + t, "analytics").then(slimMetrics),
-			DLRPage.get("/v1/analytics/player-performance-curve?resolution=0&account_ids=" + acc + MODES + t, "analytics").then(slimCurve, function () { return []; })
+			kept("dlr_ps_comm", KEEP_COMMUNITY, function () { return metrics("", span); }),
+			kept("dlr_ps_curve", KEEP_COMMUNITY, function () { return curve("", span); })
 		]);
 	}
-	return cached("dlr_ps_" + acc, PLAYER_MS, function () {
-		return window_("&min_unix_timestamp=" + since()).then(function (r) {
-			if (hasData(r[0])) return { m: r[0], c: r[1], all: 0 };
-			// deadlock-api's analytics only keep recent matches; a player away for a while still has his per-hero
-			// stats of all time (no healing or early game in them: those axes stay empty)
-			return DLRPage.get("/v1/players/hero-stats?account_ids=" + acc).then(function (heroes) {
-				return { m: heroAverages(heroes || []), c: [], all: 1 };
+
+	// { m: metrics, c: curve, all: 0 | 1 }
+	function current(acc) {
+		return kept("dlr_ps_" + acc, KEEP_PLAYER, function () {
+			return playerSpan(acc, range(windowStart())).then(function (r) {
+				if (anyAxis(r[0])) return { m: r[0], c: r[1], all: 0 };
+				// the analytics only cover recent matches: fall back to per-hero stats of all time
+				return DLRPage.get("/v1/players/hero-stats?account_ids=" + acc).then(function (heroes) {
+					return { m: allTime(heroes || []), c: [], all: 1 };
+				});
 			});
 		});
-	});
-}
+	}
 
-// per-hero stats -> the radar's metrics, averaged over heroes by matches played
-var HERO_FIELDS = { player_damage_per_min: "damage_per_min", net_worth_per_min: "networth_per_min", player_damage_taken_per_min: "damage_taken_per_min", boss_damage_per_min: "obj_damage_per_min" };
+	// { m, c } of days 60..30 ago, or { none: 1 } (no match there, or it failed)
+	function previous(acc) {
+		var start = windowStart();
+		return kept("dlr_ps_prev_" + acc, KEEP_PLAYER, function () {
+			return playerSpan(acc, range(start - SPAN_DAYS * DAY_S, start)).then(function (r) {
+				return anyAxis(r[0]) ? { m: r[0], c: r[1] } : { none: 1 };
+			});
+		}).catch(function () { return { none: 1 }; });
+	}
 
-function heroAverages(heroes) {
-	var out = {};
-	Object.keys(HERO_FIELDS).forEach(function (f) {
-		var sum = 0, n = 0;
-		heroes.forEach(function (h) {
-			var v = h[HERO_FIELDS[f]];
-			if (typeof v !== "number" || !h.matches_played) return;
-			sum += v * h.matches_played;
-			n += h.matches_played;
+	// per-hero stats -> metrics: each hero weighted by its matches
+	function allTime(heroes) {
+		var out = {};
+		Object.keys(HERO_KEY).forEach(function (k) {
+			var sum = 0, games = 0;
+			heroes.forEach(function (h) {
+				var v = h[HERO_KEY[k]];
+				if (typeof v !== "number" || !h.matches_played) return;
+				sum += v * h.matches_played;
+				games += h.matches_played;
+			});
+			if (games) out[k] = { avg: sum / games };
 		});
-		if (n) out[f] = { avg: sum / n };
-	});
-	return out;
-}
+		return out;
+	}
 
-// share (0-100) of value inside the community's percentile thresholds (linear between them)
-function percentile(value, dist) {
-	var at = [1, 5, 10, 25, 50, 75, 90, 95, 99], prev = null;
-	if (!dist || typeof value !== "number") return null;
-	for (var i = 0; i < at.length; i++) {
-		var v = dist["percentile" + at[i]];
-		if (typeof v !== "number") return null;
-		if (value < v) {
-			if (prev === null) return at[0];
-			return prev[1] === v ? prev[0] : prev[0] + (at[i] - prev[0]) * (value - prev[1]) / (v - prev[1]);
+	// ---------- scoring ----------
+
+	// rank (1-99) of value among the community's percentile1..percentile99 thresholds, linear between them
+	function rankIn(value, dist) {
+		if (!dist || typeof value !== "number") return null;
+		var lastAt = null, lastV = null;
+		for (var i = 0; i < PCT_AT.length; i++) {
+			var v = dist["percentile" + PCT_AT[i]];
+			if (typeof v !== "number") return null;
+			if (value < v) {
+				if (lastAt === null) return PCT_AT[0];
+				if (lastV === v) return lastAt;
+				return lastAt + (PCT_AT[i] - lastAt) * (value - lastV) / (v - lastV);
+			}
+			lastAt = PCT_AT[i];
+			lastV = v;
 		}
-		prev = [at[i], v];
+		return PCT_AT[PCT_AT.length - 1];
 	}
-	return at[at.length - 1];
-}
 
-// standard normal CDF (Abramowitz-Stegun 7.1.26)
-function cdf(z) {
-	if (z < 0) return 1 - cdf(-z);
-	var x = z / Math.SQRT2, t = 1 / (1 + 0.3275911 * x);
-	var poly = t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
-	return 0.5 * (1 + (1 - poly * Math.exp(-x * x)));
-}
-
-function at10(curve) {
-	var before = null, after = null;
-	(curve || []).forEach(function (p) {
-		if (p.game_time <= EARLY_S && (!before || p.game_time > before.game_time)) before = p;
-		if (p.game_time >= EARLY_S && (!after || p.game_time < after.game_time)) after = p;
-	});
-	if (!before || !after) return null;
-	var k = after.game_time === before.game_time ? 0 : (EARLY_S - before.game_time) / (after.game_time - before.game_time), out = {};
-	for (var i = 0; i < CURVE_FIELDS.length; i++) {
-		var f = CURVE_FIELDS[i];
-		if (typeof before[f] !== "number" || typeof after[f] !== "number") return null;
-		out[f] = before[f] + (after[f] - before[f]) * k;
+	// standard normal CDF (Abramowitz & Stegun 7.1.26 erf)
+	function normal(z) {
+		if (z < 0) return 1 - normal(-z);
+		var x = z / Math.SQRT2, t = 1 / (1 + 0.3275911 * x);
+		var erf = 1 - t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429)))) *
+			Math.exp(-x * x);
+		return 0.5 * (1 + erf);
 	}
-	return out;
-}
 
-function early(mine, all) {
-	var p = at10(mine), c = at10(all);
-	if (!p || !c || !(c.net_worth_std > 0)) return null;
-	var kaStd = Math.sqrt(c.kills_std * c.kills_std + c.assists_std * c.assists_std);
-	if (!(kaStd > 0)) return null;
-	var souls = cdf((p.net_worth_avg - c.net_worth_avg) / c.net_worth_std);
-	var ka = cdf((p.kills_avg + p.assists_avg - c.kills_avg - c.assists_avg) / kaStd);
-	return Math.min(99, Math.max(1, (souls + ka) / 2 * 100));
-}
+	// the curve's values at 10:00, linear between the samples around it
+	function atTen(list) {
+		var lo = null, hi = null;
+		(list || []).forEach(function (p) {
+			if (p.game_time <= TEN_MIN && (!lo || p.game_time > lo.game_time)) lo = p;
+			if (p.game_time >= TEN_MIN && (!hi || p.game_time < hi.game_time)) hi = p;
+		});
+		if (!lo || !hi) return null;
+		var f = hi.game_time === lo.game_time ? 0 : (TEN_MIN - lo.game_time) / (hi.game_time - lo.game_time);
+		var out = {};
+		for (var i = 0; i < CURVE_KEYS.length; i++) {
+			var k = CURVE_KEYS[i];
+			if (typeof lo[k] !== "number" || typeof hi[k] !== "number") return null;
+			out[k] = lo[k] + (hi[k] - lo[k]) * f;
+		}
+		return out;
+	}
 
-function scores(pl, comm) {
-	return AXES.map(function (f) {
-		if (!f) return early(pl.c, comm[1]);
-		var m = pl.m[f];
-		return m && typeof m.avg === "number" ? percentile(m.avg, comm[0][f]) : null;
-	});
-}
+	// Early impact: mean of the souls and kills + assists standings at 10:00, kept within 1..99
+	function earlyImpact(mine, everyone) {
+		var me = atTen(mine), all = atTen(everyone);
+		if (!me || !all || !(all.net_worth_std > 0)) return null;
+		var spread = Math.sqrt(all.kills_std * all.kills_std + all.assists_std * all.assists_std);
+		if (!(spread > 0)) return null;
+		var souls = normal((me.net_worth_avg - all.net_worth_avg) / all.net_worth_std);
+		var fights = normal((me.kills_avg + me.assists_avg - all.kills_avg - all.assists_avg) / spread);
+		return Math.min(99, Math.max(1, (souls + fights) / 2 * 100));
+	}
 
-// The 30 days before the window, for the trend arrows: the player's averages of days 60..30 ago (null when he has no
-// match in them), scored against the same community as the window, so the arrow is his own change
-function before(acc) {
-	var t = "&min_unix_timestamp=" + (since() - WINDOW_DAYS * DAY) + "&max_unix_timestamp=" + since();
-	return cached("dlr_ps_prev_" + acc, PLAYER_MS, function () {
-		return Promise.all([
-			DLRPage.get("/v1/analytics/player-stats/metrics?account_ids=" + acc + MODES + t, "analytics").then(slimMetrics),
-			DLRPage.get("/v1/analytics/player-performance-curve?resolution=0&account_ids=" + acc + MODES + t, "analytics").then(slimCurve, function () { return []; })
-		]).then(function (r) { return hasData(r[0]) ? { m: r[0], c: r[1] } : { none: 1 }; });
-	}).catch(function () { return { none: 1 }; });
-}
+	function score(pl, comm) {
+		return AXIS_METRIC.map(function (k) {
+			if (!k) return earlyImpact(pl.c, comm[1]);
+			var mine = pl.m[k];
+			return mine && typeof mine.avg === "number" ? rankIn(mine.avg, comm[0][k]) : null;
+		});
+	}
 
-// DLRStyle.load(acc) -> { sc: [6 scores or null], all: 0 | 1, pv: [6 scores of the 30 days before, or null] | null }
-var DLRStyle = {
-	load: function (acc) {
-		return Promise.all([player(acc), community()]).then(function (r) {
-			var out = { sc: scores(r[0], r[1]), all: r[0].all || 0, pv: null };
-			if (out.all) return out;
-			return before(acc).then(function (b) {
-				if (!b.none) out.pv = scores(b, r[1]);
+	function load(acc, now) {
+		return Promise.all([current(acc), community()]).then(function (r) {
+			var out = { sc: score(r[0], r[1]), all: r[0].all || 0, pv: null };
+			if (out.all || now) return out;
+			return previous(acc).then(function (p) {
+				if (!p.none) out.pv = score(p, r[1]);
 				return out;
 			});
 		});
 	}
-};
+
+	return { load: load };
+})();

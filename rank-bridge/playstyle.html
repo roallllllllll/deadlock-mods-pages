@@ -5,81 +5,108 @@ svg { display: block; }
 </style>
 <body>
 <script src="shared.js?v=6aac9f576f"></script>
-<script src="playstyle.js?v=35b1800f2a"></script>
+<script src="playstyle.js?v=9de9631c0e"></script>
 <script>
-// Playstyle radar of the profile page: playstyle.html#acc=<account>&p=<title prefix>&q=<request id>
-//   &ax=<the 6 axis names, in the game's language>&w=<"all time" note, in the game's language>
-// Every axis is where the player's average of the last 30 days sits among everyone's averages of those days
-// (0-100, 50 = the middle). Early impact: souls and kills + assists at 10:00 against the community at 10:00.
-// A player with no match in 30 days is shown with all his matches (and the note) against the same community.
-var token = 0;
-var ACCENT = "#3fbf7f", MUTED = "#c4c9d0";
+// Playstyle radar of the old profile page (scores: playstyle.js). 1.95 rebuild 6: own code, the game's colors.
+// Job in the hash (shared.js params):
+//   acc   account id                         p, q  title prefix, job id (DLRPage.tell)
+//   ax    the 6 axis names, comma separated, in the game's language (clockwise from the top)
+//   w     note shown under the radar when the scores are of all time (no match in 30 days)
+// Title back: ready, empty (fewer than 3 axes) or error.
+var job = 0;
 
-function draw(sc, labels, note) {
-	var W = Math.max(240, window.innerWidth || 400), H = Math.max(180, window.innerHeight || 260), r2 = DLRPage.r2;
-	// labels sit just outside the corners, the name over its value: the radius leaves room for the widest name at
-	// the side corners and for two lines at the top and bottom ones. The shape takes only RADAR_SHARE of that room:
-	// a compact radar with big, readable labels.
-	var RADAR_SHARE = 0.7;
-	var widest = Math.max.apply(null, labels.map(function (l) { return String(l || "").length; })) * 8.6 + 6;
-	var bottomRoom = note ? 18 : 4;
-	var cx = W / 2, cy = (H - bottomRoom) / 2 + 8;
-	var R = Math.max(34, RADAR_SHARE * Math.min((W / 2 - widest - 6) / 0.97, ((H - bottomRoom) / 2 - 40) / 1.12));
-	function pt(i, share) {
-		var a = -Math.PI / 2 + i * Math.PI / 3;
-		return [cx + Math.cos(a) * R * share, cy + Math.sin(a) * R * share];
-	}
-	var s = ['<svg xmlns="http://www.w3.org/2000/svg" width="' + W + '" height="' + H + '" font-family="Radiance, Segoe UI, sans-serif">'];
-	[0.25, 0.5, 0.75, 1].forEach(function (ring) {
-		s.push('<polygon points="' + [0, 1, 2, 3, 4, 5].map(function (i) { return pt(i, ring).map(r2).join(","); }).join(" ") +
-			'" fill="none" stroke="#fff" stroke-opacity="' + (ring === 0.5 ? 0.22 : 0.12) + '"/>');
-	});
-	for (var i = 0; i < 6; i++) s.push('<line x1="' + r2(cx) + '" y1="' + r2(cy) + '" x2="' + r2(pt(i, 1)[0]) + '" y2="' + r2(pt(i, 1)[1]) + '" stroke="#fff" stroke-opacity="0.12"/>');
-	var known = sc.filter(function (v) { return v !== null; });
-	if (known.length >= 3) {
-		var shape = sc.map(function (v, i) { return pt(i, (v === null ? 0 : v) / 100).map(r2).join(","); }).join(" ");
-		s.push('<polygon points="' + shape + '" fill="' + ACCENT + '" fill-opacity="0.28" stroke="' + ACCENT + '" stroke-width="2.5" stroke-linejoin="round"/>');
-		sc.forEach(function (v, i) {
-			if (v === null) return;
-			var p = pt(i, v / 100);
-			s.push('<circle cx="' + r2(p[0]) + '" cy="' + r2(p[1]) + '" r="3.5" fill="' + ACCENT + '"/>');
-		});
-	}
-	var best = known.length ? Math.max.apply(null, known) : null;
-	sc.forEach(function (v, i) {
-		var p = pt(i, 1.12), anchor = Math.abs(p[0] - cx) < 4 ? "middle" : p[0] < cx ? "end" : "start";
-		// top corner: both lines above it; bottom corner: below it; side corners: centered on it
-		var y1 = p[1] < cy - R * 0.5 ? p[1] - 24 : p[1] > cy + R * 0.5 ? p[1] + 15 : p[1] - 5;
-		var lit = v !== null && best !== null && best - v < 0.5;
-		s.push('<text x="' + r2(p[0]) + '" y="' + r2(y1) + '" text-anchor="' + anchor + '" font-size="13" font-weight="800" letter-spacing="0.5" fill="' + (lit ? "#7ee2a8" : "#fff") + '">' +
-			DLRPage.esc((labels[i] || "").toUpperCase()) + "</text>");
-		s.push('<text x="' + r2(p[0]) + '" y="' + r2(y1 + 18) + '" text-anchor="' + anchor + '" font-size="16" font-weight="800" fill="' + (lit ? "#7ee2a8" : MUTED) + '">' +
-			(v === null ? "—" : Math.round(v)) + "</text>");
-	});
-	if (note) s.push('<text x="' + r2(cx) + '" y="' + (H - 4) + '" text-anchor="middle" font-size="12" font-weight="700" fill="' + MUTED + '">' + DLRPage.esc(note) + "</text>");
-	s.push("</svg>");
-	document.body.innerHTML = s.join("");
+var FILL = "#3fbf7f", BEST = "#7ee2a8", SOFT = "#c4c9d0";
+var FONT = "Radiance, Segoe UI, sans-serif";
+var NAME_PX = 8.6;        // width of one axis-name letter at 13px, bold, spaced
+var SHAPE = 0.7;          // share of the room the radar takes (the rest: big labels)
+var LABEL_OUT = 1.12;     // labels sit this far out (in radii)
+
+function tag(name, attrs, body) {
+	var s = "<" + name;
+	Object.keys(attrs).forEach(function (k) { s += " " + k + '="' + attrs[k] + '"'; });
+	return body === undefined ? s + "/>" : s + ">" + body + "</" + name + ">";
 }
 
-function start() {
-	var P = DLRPage.params(), acc = P.get("acc") || "", mine = ++token;
-	var labels = String(P.get("ax") || "Damage,Farming,Tank,Support,Early impact,Pusher").split(",");
+// geometry for a W x H panel: center, radius, corner points
+function layout(W, H, names, note) {
+	var r2 = DLRPage.r2;
+	var nameW = Math.max.apply(null, names.map(function (l) { return String(l || "").length; })) * NAME_PX + 6;
+	var foot = note ? 18 : 4;
+	var R = Math.max(34, SHAPE * Math.min((W / 2 - nameW - 6) / 0.97, ((H - foot) / 2 - 40) / LABEL_OUT));
+	// a little below the middle (user 2026-12-13: the top name touched the panel's edge), and never so high that
+	// the top name's two lines leave the panel
+	var cy = Math.max((H - foot) / 2 + 16, LABEL_OUT * R + 42);
+	var g = { W: W, H: H, cx: W / 2, cy: cy, R: R, foot: foot };
+	g.at = function (i, share) {
+		var a = -Math.PI / 2 + i * Math.PI / 3;
+		return [g.cx + Math.cos(a) * R * share, g.cy + Math.sin(a) * R * share];
+	};
+	g.ring = function (share) {
+		return [0, 1, 2, 3, 4, 5].map(function (i) { return g.at(i, share).map(r2).join(","); }).join(" ");
+	};
+	return g;
+}
+
+function svgOf(sc, names, note, W, H) {
+	var r2 = DLRPage.r2, esc = DLRPage.esc, g = layout(W, H, names, note), out = [];
+	// web: rings (the middle one brighter) and spokes
+	[0.25, 0.5, 0.75, 1].forEach(function (share) {
+		out.push(tag("polygon", { points: g.ring(share), fill: "none", stroke: "#fff", "stroke-opacity": share === 0.5 ? 0.22 : 0.12 }));
+	});
+	for (var i = 0; i < 6; i++) {
+		var end = g.at(i, 1);
+		out.push(tag("line", { x1: r2(g.cx), y1: r2(g.cy), x2: r2(end[0]), y2: r2(end[1]), stroke: "#fff", "stroke-opacity": 0.12 }));
+	}
+	// the player's shape (an unknown axis sits at the center), dots on the known corners
+	var known = sc.filter(function (v) { return v !== null; });
+	if (known.length >= 3) {
+		var pts = sc.map(function (v, i) { return g.at(i, (v || 0) / 100).map(r2).join(","); }).join(" ");
+		out.push(tag("polygon", { points: pts, fill: FILL, "fill-opacity": 0.28, stroke: FILL, "stroke-width": 2.5, "stroke-linejoin": "round" }));
+		sc.forEach(function (v, i) {
+			if (v === null) return;
+			var p = g.at(i, v / 100);
+			out.push(tag("circle", { cx: r2(p[0]), cy: r2(p[1]), r: 3.5, fill: FILL }));
+		});
+	}
+	// name over value outside each corner; the best axis (ties within half a point) lit
+	var top = known.length ? Math.max.apply(null, known) : null;
+	sc.forEach(function (v, i) {
+		var p = g.at(i, LABEL_OUT), dx = p[0] - g.cx;
+		var anchor = Math.abs(dx) < 4 ? "middle" : dx < 0 ? "end" : "start";
+		var y = p[1] < g.cy - g.R / 2 ? p[1] - 24 : p[1] > g.cy + g.R / 2 ? p[1] + 15 : p[1] - 5;
+		var lit = v !== null && top !== null && top - v < 0.5;
+		out.push(tag("text", { x: r2(p[0]), y: r2(y), "text-anchor": anchor, "font-size": 13, "font-weight": 800, "letter-spacing": 0.5, fill: lit ? BEST : "#fff" },
+			esc(String(names[i] || "").toUpperCase())));
+		out.push(tag("text", { x: r2(p[0]), y: r2(y + 18), "text-anchor": anchor, "font-size": 16, "font-weight": 800, fill: lit ? BEST : SOFT },
+			v === null ? "—" : Math.round(v)));
+	});
+	if (note) out.push(tag("text", { x: r2(g.cx), y: H - 4, "text-anchor": "middle", "font-size": 12, "font-weight": 700, fill: SOFT }, esc(note)));
+	return tag("svg", { xmlns: "http://www.w3.org/2000/svg", width: W, height: H, "font-family": FONT }, out.join(""));
+}
+
+function show(sc, names, note) {
+	var W = Math.max(240, window.innerWidth || 400), H = Math.max(180, window.innerHeight || 260);
+	document.body.innerHTML = svgOf(sc, names, note, W, H);
+}
+
+function run() {
+	var P = DLRPage.params(), acc = P.get("acc") || "", mine = ++job;
+	var names = String(P.get("ax") || "Damage,Farming,Tank,Support,Early impact,Pusher").split(",");
 	document.body.innerHTML = "";
 	if (!/^\d+$/.test(acc)) return DLRPage.tell(P, "error");
-	Promise.all([player(acc), community()]).then(function (r) {
-		if (mine !== token) return;
-		var sc = scores(r[0], r[1]);
-		if (sc.filter(function (v) { return v !== null; }).length < 3) return DLRPage.tell(P, "empty");
-		var note = r[0].all ? P.get("w") || "" : "";
-		var redraw = function () { if (mine === token) draw(sc, labels, note); };
+	DLRStyle.load(acc, true).then(function (r) {
+		if (mine !== job) return;
+		if (r.sc.filter(function (v) { return v !== null; }).length < 3) return DLRPage.tell(P, "empty");
+		var note = r.all ? P.get("w") || "" : "";
+		var redraw = function () { if (mine === job) show(r.sc, names, note); };
 		redraw();
 		window.onresize = redraw;
 		DLRPage.tell(P, "ready");
 	}, function () {
-		if (mine === token) DLRPage.tell(P, "error");
+		if (mine === job) DLRPage.tell(P, "error");
 	});
 }
 
-window.addEventListener("hashchange", start);
-start();
+window.addEventListener("hashchange", run);
+run();
 </script>
