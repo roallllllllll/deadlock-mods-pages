@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=4447a5b1fb"></script><script src="playstyle.js?v=9de9631c0e"></script><script src="pvdata.js?v=a5110687ca"></script><script>
+<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=c87c706be3"></script><script src="playstyle.js?v=9de9631c0e"></script><script src="pvdata.js?v=93c2a0ae71"></script><script>
 // Bridge page of the Deadlock rank mod, opened by the game in a hidden HTML panel (the game's HTML panels only open
 // http(s) pages, so it is hosted on GitHub Pages):
 //   bridge.html#job=<profile|ranks|allbadges|party>&p=<title prefix>&q=<request id>
@@ -702,9 +702,13 @@ function partyMates(acc) {
 			return mate && mate.matches_played >= min;
 		}).map(function (mate) { return String(mate.mate_id); });
 	}
-	return get("/v1/players/" + acc + "/mate-stats?same_party=true&min_matches_played=" + PH_MIN, "ph")
+	// (1.98 rebuild 4: an account whose same_party list was empty skips it for 3 days. Flag shared with pvdata.js
+	// loadMates: d 1 = empty here (1 game, all time), d 2 = empty there (2 games): only 1 skips here)
+	var spKept = DLRPage.read("dlr_pv_spe_" + acc, 3 * 864e5), spEmpty = !!spKept && spKept.d === 1;
+	return (spEmpty ? Promise.resolve([]) : get("/v1/players/" + acc + "/mate-stats?same_party=true&min_matches_played=" + PH_MIN, "ph"))
 		.then(function (list) {
 			if ((list || []).length) return keep(ids(list, PH_MIN));
+			spEmpty || DLRPage.write("dlr_pv_spe_" + acc, { d: 1 });
 			return get("/v1/players/" + acc + "/mate-stats?min_matches_played=" + PH_FALLBACK, "ph").then(function (all) {
 				return keep(ids(all, PH_FALLBACK));
 			});
@@ -761,12 +765,14 @@ function rankPending(answer) {
 	return !!(last && !(answer.badge > 0) && last.player_rank_final_flat_progress == null
 		&& last.player_rank_initial_flat_progress == null && last.player_rank_desired_progress_change == null);
 }
-function rankFix(list) {
+// (1.98 rebuild 4, keptOnly: no match-history asks; a player who would need one comes back marked ask: 1)
+function rankFix(list, keptOnly) {
 	return Promise.all((list || []).map(function (answer) {
 		if (!rankPending(answer)) return answer;
 		var kept = storedBadge(answer.account_id), start = answer.last_match.start_time;
 		if (kept && kept[0] > 0) return Object.assign({}, answer,
 			{ badge: kept[0], pending: 1, keptOld: kept[2] !== 0, keptStreak: kept[3] || 0 });
+		if (keptOnly) return Object.assign({}, answer, { ask: 1 });
 		return get("/v1/players/" + answer.account_id + "/match-history", "rank").then(function (all) {
 			var newest = null;
 			(all || []).forEach(function (match) {
@@ -1264,17 +1270,26 @@ var jobs = {
 			}, fail);
 		} else if (part === "mates") {
 			// (1.73: on Vanilla, kept scoreboards without teams get them from deadlock-api first, up to 6 s)
-			var vanM = P.get("src") === "van";
+			var vanM = P.get("src") === "van", sideM = P.get("side") === "vs" ? "vs" : "with",
+				seasonM = P.get("season") || "all", sbM = null;
 			DLRPV.setNl(nlKept());
 			(vanM ? DLRPV.history(acc).then(function (hist) {
 				DLRPage.mark("hist"); // PROBE 37
 				return teamFillFor(acc, hist.d, 6000);
 			}, function () { return null; }) : Promise.resolve(null)).then(function () {
 				if (vanM) DLRPage.mark("fill"); // PROBE 37
-				return DLRPV.mates(acc, P.get("side") === "vs" ? "vs" : "with", P.get("season") || "all", vanM ? sbKept() : null);
+				return DLRPV.mates(acc, sideM, seasonM, sbM = vanM ? sbKept() : null);
 			}).then(function (mates) {
 				job.send({ k: "msum", s: mates.s || null, b: mates.b || null, vn: mates.vn || null }, 0);
-				job.sendList("mates", mates.r, 1);
+				// (1.98 rebuild 4: mates whose rank needs a match-history ask (rankFix) go out as -1 first; kind "dr" lets
+				// the game draw now, and their ranks follow as map "mrk" {account: [badge, earlier season]}. A game
+				// without "dr" draws at the end as before)
+				var late = mates.rp ? DLRPV.mateRanks(acc, sideM, seasonM, sbM, mates) : null;
+				job.sendList("mates", mates.r, late ? 0 : 1);
+				if (!late) return;
+				job.send({ k: "dr" }, 0);
+				return late.then(function (map) { job.sendMap("mrk", map || {}, 1); },
+					function () { job.send({ k: "done" }, 1); });
 			}, fail);
 		} else if (part === "mh") {
 			// teammates' most played heroes in the games with / against this player (part=mh&side=&season=&ids=)

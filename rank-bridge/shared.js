@@ -142,16 +142,21 @@ var DLRPage = (function () {
 	function apiFetch(path, fresh) {
 		var first = keptRoute();
 		var order = first ? [first].concat(ROUTES.filter(function (w) { return w !== first; })) : ROUTES.slice();
-		var i = 0;
+		// (1.98 rebuild 4: the mirror is kept only after deadlock-api's own route was cut mid-answer (stalled / body), the
+		// mirror's reason to exist; a slow or failed ask ("no answer", Failed to fetch: also deadlock-api's 504 without
+		// CORS) uses it for that ask only: the mirror reaches the same deadlock-api, and a kept mirror made every ask of the
+		// next 6 h go there first; a kept one is not renewed by its answers: it ends ROUTE_MS after the cut)
+		var i = 0, cut = false;
 		function attempt(lastErr) {
 			if (i >= order.length) return Promise.reject(lastErr || { net: "no route" });
 			var w = order[i++], t0 = Date.now();
 			return fetchJson(w + path, fresh).then(function (x) {
 				probeAsk(path, (ROUTES.indexOf(w) ? "m" : "") + x.status, t0);
-				if (first || w !== ROUTES[0]) keepRoute(w);
+				if (w === ROUTES[0] ? first : cut) keepRoute(w);
 				return x;
 			}, function (e) {
 				probeAsk(path, (ROUTES.indexOf(w) ? "m" : "") + (e && e.net || e), t0);
+				if (w === ROUTES[0] && /^(stalled|body|broken body)/.test(String(e && e.net || ""))) cut = true;
 				return attempt(e);
 			});
 		}

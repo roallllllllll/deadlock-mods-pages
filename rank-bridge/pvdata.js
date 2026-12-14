@@ -13,12 +13,15 @@ var DLRPV = (function () {
 	function apiFamily(path) {
 		return "pv:" + String(path).split("?")[0].replace(/\/\d+(?=\/|$)/g, "/#");
 	}
+	// (1.98 rebuild 4: a failure that took over API_SLOW_MS (a route without answer, 10 s, then the other one) is not
+	// tried again: that second round made one ask cost up to ~42 s while the job held a lane of the game's client)
+	var API_SLOW_MS = 5000;
 	function api(path, fresh) {
-		var fam = apiFamily(path);
+		var fam = apiFamily(path), t0 = Date.now();
 		return DLRPage.get(path, fam, fresh).catch(function (err) {
 			return Promise.reject(String(err) + " (" + fam.slice(3) + ")");
 		}).catch(function (err) {
-			if (/429|cooldown|HTTP 4\d\d/.test(String(err))) return Promise.reject(err);
+			if (/429|cooldown|HTTP 4\d\d/.test(String(err)) || Date.now() - t0 > API_SLOW_MS) return Promise.reject(err);
 			return new Promise(function (resolve) { setTimeout(resolve, 1200); }).then(function () {
 				return DLRPage.get(path, fam, fresh);
 			});
@@ -1593,7 +1596,7 @@ var DLRPV = (function () {
 			" | read with teams " + sbx.filter(function (entry) { return counted(entry[0]) && inR(entry[0]); }).length +
 			", not yet " + sbx.left.filter(inR).length + ", range " + (range ? range[0] + "-" + (range[1] || "now") : "all");
 	}
-	function mates(acc, side, season, sb) {
+	function matesKey(acc, side, season, sb) {
 		// (build 160: the key carries how many kept scoreboards have this player's team, so a new one shows at once)
 		var nsb = 0;
 		Object.keys(sb || {}).forEach(function (id) {
@@ -1601,7 +1604,31 @@ var DLRPV = (function () {
 			if (Array.isArray(mine) && mine[9]) nsb++;
 		});
 		// (Teammates' API / Vanilla box: sb only with Vanilla; null = deadlock-api's matches alone)
-		var key = "dlr_pv_mt16_" + acc + "_" + side + "_" + season + "_" + (sb ? "v" + nsb : "a");
+		return "dlr_pv_mt16_" + acc + "_" + side + "_" + season + "_" + (sb ? "v" + nsb : "a");
+	}
+	// (1.98 rebuild 4) the ranks loadMates left unknown (data.rp: deadlock-api's /rank answers that need a match-history
+	// ask, bridge.html rankFix): resolves {account: [badge, earlier season]}, and puts them into data and its kept copy
+	// (same time kept, so it still goes stale when it would have)
+	function mateRanks(acc, side, season, sb, data) {
+		var ask = (data && data.rp) || [];
+		if (!ask.length || typeof rankFix !== "function") return Promise.resolve({});
+		return rankFix(ask).then(function (fixed) {
+			var out = {};
+			(fixed || []).forEach(function (player) {
+				var badge = typeof player.badge === "number" ? player.badge : 0;
+				out[player.account_id] = [badge, player.pending && player.keptOld ? 1 : 0];
+			});
+			(data.r || []).forEach(function (row) {
+				if (out[row[0]]) { row[6] = out[row[0]][0]; row[7] = out[row[0]][1]; }
+			});
+			delete data.rp;
+			var key = matesKey(acc, side, season, sb), kept = DLRPage.read(key);
+			if (kept) try { localStorage.setItem(key, JSON.stringify({ d: data, at: kept.at })); } catch (x) { }
+			return out;
+		});
+	}
+	function mates(acc, side, season, sb) {
+		var key = matesKey(acc, side, season, sb);
 		return cached(key, 15 * MIN, function () { return loadMates(acc, side, season, sb); }).then(function (data) {
 			// (names missing: the next look asks again rather than keep account numbers for a quarter of an hour)
 			if (data && data.miss) try {
@@ -1611,6 +1638,7 @@ var DLRPV = (function () {
 		});
 	}
 
+	var SP_EMPTY = "dlr_pv_spe_", SP_EMPTY_MS = 3 * DAYMS;
 	function loadMates(acc, side, season, sb) {
 		var query = rangeQuery(seasonRange(season)) + "&min_matches_played=2";
 		// deadlock-api's party flag is missing for some accounts' matches (same_party=true answers [] for them, while the
@@ -1626,15 +1654,24 @@ var DLRPV = (function () {
 		// (1.75: deadlock-api's list is kept under a key of its own, without the kept-scoreboard count: a newly saved
 		// scoreboard only redoes the merge below, and a failed ask (429 hold, network) falls back to the kept list.
 		// Before, each new scoreboard made a new key, so a failure had nothing to fall back to: "Could not load")
+		// (1.98 rebuild 4: an account whose same_party list came back empty is asked the plain list at once for SP_EMPTY_MS
+		// (the empty ask cost 7-9 s every time); the page's kept flag "dlr_pv_spe_<acc>" (written for all seasons only,
+		// also by bridge.html partyMates: empty for all time is empty for any season)
+		var spEmpty = side === "with" && !!DLRPage.read(SP_EMPTY + acc, SP_EMPTY_MS);
 		var load = cached("dlr_pv_mtl1_" + acc + "_" + side + "_" + season, 15 * MIN, function () {
+			function plain() {
+				return api("/v1/players/" + acc + "/mate-stats?" + query.slice(1)).then(function (all) {
+					return { r: rowsOf(all).slice(0, 60), est: 1 };
+				});
+			}
+			if (spEmpty) return plain();
 			var req = side === "with" ? api("/v1/players/" + acc + "/mate-stats?same_party=true" + query)
 				: api("/v1/players/" + acc + "/enemy-stats?" + query.slice(1));
 			return req.then(function (list) {
 				var rows = rowsOf(list);
 				if (side !== "with" || rows.length) return { r: rows.slice(0, 60), est: 0 };
-				return api("/v1/players/" + acc + "/mate-stats?" + query.slice(1)).then(function (all) {
-					return { r: rowsOf(all).slice(0, 60), est: 1 };
-				});
+				if (season === "all") DLRPage.write(SP_EMPTY + acc, { d: 2 });
+				return plain();
 			});
 		}).then(function (kept) {
 			DLRPage.mark("list"); // PROBE 37
@@ -1668,11 +1705,14 @@ var DLRPV = (function () {
 			DLRPage.mark("merge"); // PROBE 37
 			var ranks = list.length ? api("/v1/players/rank?account_ids=" +
 				list.map(function (row) { return row[0]; }).join(",")).then(function (rankList) {
-				// (build 137: an answer without the newest match's rank data keeps the last known badge, bridge.html rankFix)
-				return typeof rankFix === "function" ? rankFix(rankList) : rankList;
+				// (build 137: an answer without the newest match's rank data keeps the last known badge, bridge.html rankFix;
+				// 1.98 rebuild 4: only a kept one here, no match-history asks (3-9 of them, up to 10 s each, held the answer
+				// back): those players go out as unknown (-1) in data.rp, and mateRanks asks them after the answer is sent)
+				return typeof rankFix === "function" ? rankFix(rankList, 1) : rankList;
 			}).then(function (rankList) {
 				var out = {}, start = DLRPage.seasonAt(Date.now() / 1000).start;
 				(rankList || []).forEach(function (player) {
+					if (player.ask) return void (out[player.account_id] = [-1, 0, player]);
 					var badge = typeof player.badge === "number" ? player.badge : 0,
 						lastStart = player.last_match && player.last_match.start_time;
 					out[player.account_id] = [badge,
@@ -1705,7 +1745,7 @@ var DLRPV = (function () {
 				});
 				// (build 149: ranked points together: the rank line's points (deadlock-api's, kept, or the season's rules),
 				// placements left out)
-				var rankFixed = null;
+				var rankFixed = null, rankAsk = [];
 				try { rankFixed = side === "with" ? rankedFix(acc, mh) : null; } catch (z) { rankFixed = null; }
 				var rows = list.map(function (row) {
 					var lastTogether = 0;
@@ -1729,11 +1769,12 @@ var DLRPV = (function () {
 						if (typeof delta !== "number") return;
 						rankPts = rankPts || [0, 0]; rankPts[0] += delta; rankPts[1]++;
 					});
+					if (badge && badge[2]) rankAsk.push(badge[2]);
 					return [row[0], ((profiles[row[0]] || {}).n || String(row[0])).slice(0, 32), row[1], row[2], lastTogether,
 						friends[row[0]] ? 1 : 0, badge ? badge[0] : -1, badge ? badge[1] : 0, kills, deaths, assists,
 						mine.length, top, last5, diff, null, kdaGames, rankPts];
 				});
-				var out = { r: rows, e: est, vn: vn,
+				var out = { r: rows, e: est, vn: vn, rp: rankAsk.length ? rankAsk : undefined,
 					miss: list.some(function (row) { return !(profiles[row[0]] && profiles[row[0]].n); }) ? 1 : 0 };
 				if (side === "with") {
 					var seasonSpan = seasonRange(season), party = {};
@@ -2119,7 +2160,7 @@ var DLRPV = (function () {
 		rankHistory: rankHistory, matches: matches, streaks: streaks, row: row, summary: summary, builds: builds,
 		cachedBuilds: cachedBuilds, matchStats: matchStats, heroStats: heroStats,
 		stats: stats, deathModel: deathModel, withKda: withKda, sbGames: sbGames, needTeams: needTeams,
-			vanCounts: vanCounts, setNl: setNl, best: best, rankPoints: rankPoints, itemStats: itemStats, mates: mates,
+			vanCounts: vanCounts, setNl: setNl, best: best, rankPoints: rankPoints, itemStats: itemStats, mates: mates, mateRanks: mateRanks,
 			mateHeroes: mateHeroes, sortMatches: sortMatches, fillStats: fillStats, counted: counted,
 			keepHistory: keepHistory, readKept: readKept,
 		keepNatives: keepNatives, natives: natives, withNatives: withNatives, dayCounts: dayCounts, idNatives: idNatives,
