@@ -1651,10 +1651,15 @@ var DLRPV = (function () {
 				out[row[0]] = [row[1], row[5]];
 			});
 			delete data.nl;
+			// (estimated list: a friend Steam names now who is not in the rows was left out by the kept marks: the next
+			// look builds the list again)
+			var inRows = {}, leftOut = 0;
+			(data.r || []).forEach(function (row) { inRows[row[0]] = 1; });
+			if (data.e) Object.keys(friends).forEach(function (id) { if (!inRows[id] && profiles[id]) leftOut = 1; });
 			data.miss = (data.r || []).some(function (row) { return !(profiles[row[0]] && profiles[row[0]].n); }) ? 1 : 0;
 			var key = matesKey(acc, side, season, sb), kept = DLRPage.read(key);
 			if (kept) try {
-				localStorage.setItem(key, JSON.stringify({ d: data, at: data.miss ? kept.at : Math.max(kept.at, Date.now() - 5 * MIN) }));
+				localStorage.setItem(key, JSON.stringify({ d: data, at: leftOut ? 0 : data.miss ? kept.at : Math.max(kept.at, Date.now() - 5 * MIN) }));
 			} catch (x) { }
 			return out;
 		});
@@ -1775,17 +1780,18 @@ var DLRPV = (function () {
 				});
 				return out;
 			}, function () { return {}; }) : Promise.resolve({});
-			// (1.98 rebuild 5: Steam's answer is waited for only when it is in by the time the ranks are, or when the list
-			// is the estimated one (est: friends pick its rows); else the kept names and friend marks go now, data.nl,
-			// and mateNames sends Steam's later)
+			// (1.98 rebuild 5: Steam's answer is waited for only when it is in by the time the ranks are; else the kept
+			// names and friend marks go now, data.nl, and mateNames sends Steam's later. Rebuild 7: the estimated list
+			// too (est: friends pick its rows; the kept marks pick them now, and a new friend left out makes the kept
+			// copy go stale, mateNames))
 			var steamAccs = [Number(acc)].concat(list.map(function (row) { return row[0]; })), steamIn = null,
 				steamP = steamProfiles(steamAccs).then(function (p) { steamIn = p; return p; });
 			return ranks.then(function (badges) {
 				// (a short grace: Steam's answer close behind the ranks still goes in the first answer)
-				return steamIn || est ? badges : Promise.race([steamP, new Promise(function (ok) { setTimeout(ok, STEAM_GRACE_MS); })])
+				return steamIn ? badges : Promise.race([steamP, new Promise(function (ok) { setTimeout(ok, STEAM_GRACE_MS); })])
 					.then(function () { return badges; });
 			}).then(function (badges) {
-				if (steamIn || est) return steamP.then(function (p) { return [p, badges, 0]; });
+				if (steamIn) return steamP.then(function (p) { return [p, badges, 0]; });
 				lateSteam[acc] = steamP;
 				return [steamKnown(steamAccs), badges, 1];
 			}).then(function (answers) {
