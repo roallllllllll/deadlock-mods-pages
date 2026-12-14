@@ -17,8 +17,11 @@ function next() {
 	var item = queue.shift();
 	if (!item) { busy = false; return; }
 	busy = true;
-	seq++;
-	document.title = item.job.prefix + JSON.stringify({ q: item.job.req, s: seq, f: item.fin ? 1 : 0, d: item.data });
+	if (item.ack) document.title = item.ack;
+	else {
+		seq++;
+		document.title = item.job.prefix + JSON.stringify({ q: item.job.req, s: seq, f: item.fin ? 1 : 0, d: item.data });
+	}
 	setTimeout(next, SPACING_MS);
 }
 
@@ -1454,6 +1457,12 @@ function start() {
 	current = job;
 	// messages still waiting from the previous job are of no use any more
 	queue = queue.filter(function (item) { return item.job === job; });
+	// 1.98: "ACK<prefix><req>" first, so the mod knows the page got the job and waits past its 12 s "unreachable"
+	// check for slow deadlock-api answers. Older mod builds take only titles that start with the prefix: they ignore it
+	if (job.prefix) {
+		queue.unshift({ job: job, ack: "ACK" + job.prefix + job.req });
+		if (!busy) next();
+	}
 	(jobs[job.P.get("job")] || function () { job.send({ k: "e", e: "unknown job" }, 1); })(job);
 }
 
