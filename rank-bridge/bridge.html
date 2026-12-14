@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=c87c706be3"></script><script src="playstyle.js?v=9de9631c0e"></script><script src="pvdata.js?v=9bc6e06684"></script><script>
+<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=c87c706be3"></script><script src="playstyle.js?v=9de9631c0e"></script><script src="pvdata.js?v=37b142f31d"></script><script>
 // Bridge page of the Deadlock rank mod, opened by the game in a hidden HTML panel (the game's HTML panels only open
 // http(s) pages, so it is hosted on GitHub Pages):
 //   bridge.html#job=<profile|ranks|allbadges|party>&p=<title prefix>&q=<request id>
@@ -973,7 +973,12 @@ var jobs = {
 	//   part=items&lang=&ids=<item ids>  the shop's cards of those items
 	//   part=heroes&season=&mode= | part=mates&side=&season= | part=style | part=stats&hero= | part=rh&season= |
 	//   part=ib&hero= | part=vr&tier= | part=rcx&hero= | part=sbput&sb= | part=hs[&put=]
+	// 1.98 rebuild 8 (user 2026-12-14): a tab's ask with kf=1 gets the saved answer first (kfRun)
 	pv: function (job) {
+		if (job.P.get("kf") === "1" && KF_PARTS.test(job.P.get("part") || "")) return kfRun(job);
+		jobs.pvRun(job);
+	},
+	pvRun: function (job) {
 		var P = job.P, acc = P.get("acc") || "", part = P.get("part");
 		function fail(err) { job.send({ k: "e", e: String(err) }, 1); }
 		if (!/^\d+$/.test(acc)) return fail("account");
@@ -1288,6 +1293,10 @@ var jobs = {
 				// friend]}; the job ends with "done" once both are in)
 				var late = mates.rp ? DLRPV.mateRanks(acc, sideM, seasonM, sbM, mates) : null,
 					lateN = mates.nl ? DLRPV.mateNames(acc, sideM, seasonM, sbM, mates) : null;
+				// (1.98 rebuild 8: kfRun's second pass waits for both and sends the whole list once: nothing to draw early)
+				if (job.full && (late || lateN)) return Promise.all([late, lateN].map(function (p) {
+					return p ? p.catch(function () { }) : null;
+				})).then(function () { job.sendList("mates", mates.r, 1); });
 				job.sendList("mates", mates.r, late || lateN ? 0 : 1);
 				if (!late && !lateN) return;
 				job.send({ k: "dr" }, 0);
@@ -1485,6 +1494,50 @@ var jobs = {
 		else if (!parts.length) job.send({ k: "done" }, 1);
 	}
 };
+
+// 1.98 rebuild 8 (user 2026-12-14, "saved answer first"): a tab's ask (kf=1) runs twice. Pass 1 with DLRPV.keptFirst
+// on: every kept copy answers however old (stale counts the old ones); its messages go out as they come. Nothing old:
+// "done", as before. Else "kf" (the game draws now, and lets an urgent ask take this lane), then pass 2 as before
+// (old copies load and are saved), its messages held back: if they differ from pass 1's, "new" and pass 2's messages
+// go out (the game redraws), then "done". A failed pass 2 changes nothing (the saved answer stays).
+var KF_PARTS = /^(heroes|mates|rh|ib|vr|rcx|stats)$/, KF_SKIP = /^(dr|mrk|mnm|done)$/;
+function kfPass(job, out, live, full) {
+	var pass = Object.create(job);
+	pass.full = full;
+	return new Promise(function (resolve) {
+		pass.send = function (data, fin) {
+			if (pass.ended) return;
+			out.push(data);
+			if (live) job.send(data, 0);
+			if (fin) pass.ended = 1, resolve();
+		};
+		jobs.pvRun(pass);
+	});
+}
+function kfRun(job) {
+	var st = { stale: 0 }, one = [], two = [], acc = job.P.get("acc") || "";
+	DLRPV.keptFirst(st);
+	kfPass(job, one, 1, 0).then(function () {
+		DLRPV.keptFirst(null);
+		// (nothing old, or pass 1 failed: as before)
+		if (!st.stale || one.some(function (m) { return m.k === "e"; })) return job.send({ k: "done" }, 1);
+		job.send({ k: "kf" }, 0);
+		return (st.hist ? DLRPV.history(acc, true).catch(function () { }) : Promise.resolve()).then(function () {
+			return kfPass(job, two, 0, 1);
+		}).then(function () {
+			// (pass 1's message objects are compared as they are now: late "mrk" / "mnm" changed its rows in place)
+			function plain(list) {
+				return JSON.stringify(list.filter(function (m) { return !KF_SKIP.test(m.k); }));
+			}
+			var failed = two.some(function (m) { return m.k === "e"; });
+			if (!failed && plain(one) !== plain(two)) {
+				job.send({ k: "new" }, 0);
+				two.forEach(function (m) { if (!KF_SKIP.test(m.k)) job.send(m, 0); });
+			}
+			job.send({ k: "done" }, 1);
+		});
+	});
+}
 
 // a job comes in the part after "#" (also on the first load); older pages put it in the query string
 function start() {

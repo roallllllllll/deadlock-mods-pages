@@ -212,9 +212,12 @@ var DLRPV = (function () {
 	// { d: history, stale: true when a fresher one is being looked up } (wait: wait for that one; freshMs: how old a
 	// kept one may be to count as fresh)
 	function history(acc, wait, freshMs) {
+		var kf = kfState;
 		return readKept(acc).then(function (kept) {
 			var fresh = kept && Date.now() - kept.at < (freshMs || MH_FRESH_MS);
-			if (kept && (fresh || !wait)) {
+			// (1.98 rebuild 8, saved answer first: the first pass takes the kept history however old, and notes it)
+			if (kept && !fresh && kf) kf.stale++, kf.hist = 1;
+			if (kept && (fresh || !wait || kf)) {
 				if (!fresh) fetchHistory(acc).catch(function () { });
 				return { d: kept.d, stale: !fresh };
 			}
@@ -1125,9 +1128,16 @@ var DLRPV = (function () {
 		return range ? "&min_unix_timestamp=" + range[0] + (range[1] ? "&max_unix_timestamp=" + range[1] : "") : "";
 	}
 
+	// 1.98 rebuild 8 (user 2026-12-14, saved answer first): while a pv job's first pass runs (keptFirst(state), set by
+	// bridge.html kfRun), cached() answers from a kept copy however old and counts it in state.stale; the second pass
+	// (state off) then loads what was old as before
+	var kfState = null;
+	function keptFirst(state) { kfState = state || null; }
 	function cached(key, ttl, load) {
 		var kept = DLRPage.read(key, ttl);
 		if (kept) return Promise.resolve(kept.d);
+		var old = kfState ? DLRPage.read(key) : null;
+		if (old) return kfState.stale++, Promise.resolve(old.d);
 		return load().then(function (data) {
 			DLRPage.write(key, { d: data });
 			return data;
@@ -1689,9 +1699,11 @@ var DLRPV = (function () {
 	function keptFriends(acc) { return (DLRPage.read(FRIENDS_KEY + acc, 365 * DAYMS) || {}).m || {}; }
 	function mates(acc, side, season, sb) {
 		var key = matesKey(acc, side, season, sb);
+		var kf = kfState;
 		return cached(key, 15 * MIN, function () { return loadMates(acc, side, season, sb); }).then(function (data) {
-			// (names missing: the next look asks again rather than keep account numbers for a quarter of an hour)
-			if (data && data.miss) try {
+			// (names missing: the next look asks again rather than keep account numbers for a quarter of an hour; not on a
+			// saved-answer-first pass: it would make an old copy look 14 min old, and the second pass would keep it)
+			if (data && data.miss && !kf) try {
 				localStorage.setItem(key, JSON.stringify({ d: data, at: Date.now() - 14 * MIN }));
 			} catch (x) { }
 			return data;
@@ -2229,7 +2241,7 @@ var DLRPV = (function () {
 		rankHistory: rankHistory, matches: matches, streaks: streaks, row: row, summary: summary, builds: builds,
 		cachedBuilds: cachedBuilds, matchStats: matchStats, heroStats: heroStats,
 		stats: stats, deathModel: deathModel, withKda: withKda, sbGames: sbGames, needTeams: needTeams,
-			vanCounts: vanCounts, setNl: setNl, best: best, rankPoints: rankPoints, itemStats: itemStats, mates: mates, mateRanks: mateRanks, mateNames: mateNames,
+			vanCounts: vanCounts, setNl: setNl, keptFirst: keptFirst, best: best, rankPoints: rankPoints, itemStats: itemStats, mates: mates, mateRanks: mateRanks, mateNames: mateNames,
 			mateHeroes: mateHeroes, sortMatches: sortMatches, fillStats: fillStats, counted: counted,
 			keepHistory: keepHistory, readKept: readKept,
 		keepNatives: keepNatives, natives: natives, withNatives: withNatives, dayCounts: dayCounts, idNatives: idNatives,
