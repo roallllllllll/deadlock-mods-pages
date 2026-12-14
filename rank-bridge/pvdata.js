@@ -1417,6 +1417,12 @@ var DLRPV = (function () {
 	// for 60 players is ~0.5 MB, which a slow or cut line may never get whole), names kept (NAMES_KEY, NAMES_MAX, the
 	// newest) so a failed answer still has the ones known before
 	var STEAM_CHUNK = 15, NAMES_KEY = "dlr_pv_names", NAMES_MAX = 3000;
+	// (1.98 rebuild 5) the names kept from earlier answers, without asking: {account: {n, f: [], old: 1}}
+	function steamKnown(accs) {
+		var known = (DLRPage.read(NAMES_KEY, 365 * DAYMS) || {}).m || {}, out = {};
+		accs.forEach(function (acc) { if (known[acc]) out[acc] = { n: known[acc][0], f: [], old: 1 }; });
+		return out;
+	}
 	function steamProfiles(accs) {
 		if (!accs.length) return Promise.resolve({});
 		var known = (DLRPage.read(NAMES_KEY, 365 * DAYMS) || {}).m || {}, parts = [];
@@ -1627,6 +1633,55 @@ var DLRPV = (function () {
 			return out;
 		});
 	}
+	// (1.98 rebuild 5) names and friend marks loadMates sent from what was kept (data.nl: players/steam took 7-16 s, and
+	// held the whole answer back): resolves {account: [name, friend]} once Steam answers, and puts them into data and
+	// its kept copy. The request loadMates started is reused (lateSteam); a kept copy still marked nl asks again
+	var lateSteam = {}, STEAM_GRACE_MS = 300;
+	function mateNames(acc, side, season, sb, data) {
+		if (!data || !data.nl) return Promise.resolve({});
+		var accs = [Number(acc)].concat((data.r || []).map(function (row) { return row[0]; }));
+		var p = lateSteam[acc] || steamProfiles(accs);
+		delete lateSteam[acc];
+		return p.then(function (profiles) {
+			var friends = mateFriends(acc, data.r || [], profiles), out = {};
+			(data.r || []).forEach(function (row) {
+				var name = profiles[row[0]] && profiles[row[0]].n;
+				if (name) row[1] = String(name).slice(0, 32);
+				row[5] = friends[row[0]] ? 1 : 0;
+				out[row[0]] = [row[1], row[5]];
+			});
+			delete data.nl;
+			data.miss = (data.r || []).some(function (row) { return !(profiles[row[0]] && profiles[row[0]].n); }) ? 1 : 0;
+			var key = matesKey(acc, side, season, sb), kept = DLRPage.read(key);
+			if (kept) try {
+				localStorage.setItem(key, JSON.stringify({ d: data, at: data.miss ? kept.at : Math.max(kept.at, Date.now() - 5 * MIN) }));
+			} catch (x) { }
+			return out;
+		});
+	}
+	// friends either way round (a private Steam friends list answers none, so a mate whose own list has this player
+	// counts too); with a fresh answer (not only kept names) they are kept for the next early draw (FRIENDS_KEY)
+	var FRIENDS_KEY = "dlr_pv_fr_";
+	function mateFriends(acc, rows, profiles) {
+		var friends = {}, myId = Number(acc), fresh = profiles[acc] && !profiles[acc].old;
+		((profiles[acc] || {}).f || []).forEach(function (id) { friends[id] = 1; });
+		rows.forEach(function (row) { if (((profiles[row[0]] || {}).f || []).indexOf(myId) >= 0) friends[row[0]] = 1; });
+		if (fresh) {
+			var keep = {}, before = (DLRPage.read(FRIENDS_KEY + acc, 365 * DAYMS) || {}).m || {};
+			// (mates not in this list keep their old mark; the ones in it get the answer's)
+			var inList = {};
+			rows.forEach(function (row) { inList[row[0]] = 1; });
+			Object.keys(before).forEach(function (id) { if (!inList[id]) keep[id] = 1; });
+			Object.keys(friends).forEach(function (id) { keep[id] = 1; });
+			DLRPage.write(FRIENDS_KEY + acc, { m: keep });
+		} else {
+			// (no fresh answer for this player: the marks kept from the last one stay)
+			var kept = keptFriends(acc);
+			Object.keys(kept).forEach(function (id) { friends[id] = 1; });
+		}
+		return friends;
+	}
+	function keptFriends(acc) { return (DLRPage.read(FRIENDS_KEY + acc, 365 * DAYMS) || {}).m || {}; }
 	function mates(acc, side, season, sb) {
 		var key = matesKey(acc, side, season, sb);
 		return cached(key, 15 * MIN, function () { return loadMates(acc, side, season, sb); }).then(function (data) {
@@ -1720,14 +1775,22 @@ var DLRPV = (function () {
 				});
 				return out;
 			}, function () { return {}; }) : Promise.resolve({});
-			return Promise.all([steamProfiles([Number(acc)].concat(list.map(function (row) { return row[0]; }))), ranks])
-				.then(function (answers) {
-				var profiles = answers[0], badges = answers[1];
-				// (friends either way round: a private Steam friends list answers none, so a mate whose own list has
-				// this player counts too)
-				var friends = {}, myId = Number(acc);
-				((profiles[acc] || {}).f || []).forEach(function (id) { friends[id] = 1; });
-				list.forEach(function (row) { if (((profiles[row[0]] || {}).f || []).indexOf(myId) >= 0) friends[row[0]] = 1; });
+			// (1.98 rebuild 5: Steam's answer is waited for only when it is in by the time the ranks are, or when the list
+			// is the estimated one (est: friends pick its rows); else the kept names and friend marks go now, data.nl,
+			// and mateNames sends Steam's later)
+			var steamAccs = [Number(acc)].concat(list.map(function (row) { return row[0]; })), steamIn = null,
+				steamP = steamProfiles(steamAccs).then(function (p) { steamIn = p; return p; });
+			return ranks.then(function (badges) {
+				// (a short grace: Steam's answer close behind the ranks still goes in the first answer)
+				return steamIn || est ? badges : Promise.race([steamP, new Promise(function (ok) { setTimeout(ok, STEAM_GRACE_MS); })])
+					.then(function () { return badges; });
+			}).then(function (badges) {
+				if (steamIn || est) return steamP.then(function (p) { return [p, badges, 0]; });
+				lateSteam[acc] = steamP;
+				return [steamKnown(steamAccs), badges, 1];
+			}).then(function (answers) {
+				var profiles = answers[0], badges = answers[1], namesLate = answers[2];
+				var friends = namesLate ? keptFriends(acc) : mateFriends(acc, list, profiles);
 				if (est) list = list.filter(function (row) { return friends[row[0]] || row[1] >= FALLBACK_MIN; });
 				// (build 160: each listed mate's games also get the game-only ones where they were on this player's team)
 				if (sbx.length) list = list.map(function (row) {
@@ -1774,7 +1837,7 @@ var DLRPV = (function () {
 						friends[row[0]] ? 1 : 0, badge ? badge[0] : -1, badge ? badge[1] : 0, kills, deaths, assists,
 						mine.length, top, last5, diff, null, kdaGames, rankPts];
 				});
-				var out = { r: rows, e: est, vn: vn, rp: rankAsk.length ? rankAsk : undefined,
+				var out = { r: rows, e: est, vn: vn, rp: rankAsk.length ? rankAsk : undefined, nl: namesLate || undefined,
 					miss: list.some(function (row) { return !(profiles[row[0]] && profiles[row[0]].n); }) ? 1 : 0 };
 				if (side === "with") {
 					var seasonSpan = seasonRange(season), party = {};
@@ -2160,7 +2223,7 @@ var DLRPV = (function () {
 		rankHistory: rankHistory, matches: matches, streaks: streaks, row: row, summary: summary, builds: builds,
 		cachedBuilds: cachedBuilds, matchStats: matchStats, heroStats: heroStats,
 		stats: stats, deathModel: deathModel, withKda: withKda, sbGames: sbGames, needTeams: needTeams,
-			vanCounts: vanCounts, setNl: setNl, best: best, rankPoints: rankPoints, itemStats: itemStats, mates: mates, mateRanks: mateRanks,
+			vanCounts: vanCounts, setNl: setNl, best: best, rankPoints: rankPoints, itemStats: itemStats, mates: mates, mateRanks: mateRanks, mateNames: mateNames,
 			mateHeroes: mateHeroes, sortMatches: sortMatches, fillStats: fillStats, counted: counted,
 			keepHistory: keepHistory, readKept: readKept,
 		keepNatives: keepNatives, natives: natives, withNatives: withNatives, dayCounts: dayCounts, idNatives: idNatives,

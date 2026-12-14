@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=c87c706be3"></script><script src="playstyle.js?v=9de9631c0e"></script><script src="pvdata.js?v=93c2a0ae71"></script><script>
+<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=c87c706be3"></script><script src="playstyle.js?v=9de9631c0e"></script><script src="pvdata.js?v=89be7ece86"></script><script>
 // Bridge page of the Deadlock rank mod, opened by the game in a hidden HTML panel (the game's HTML panels only open
 // http(s) pages, so it is hosted on GitHub Pages):
 //   bridge.html#job=<profile|ranks|allbadges|party>&p=<title prefix>&q=<request id>
@@ -1284,12 +1284,18 @@ var jobs = {
 				// (1.98 rebuild 4: mates whose rank needs a match-history ask (rankFix) go out as -1 first; kind "dr" lets
 				// the game draw now, and their ranks follow as map "mrk" {account: [badge, earlier season]}. A game
 				// without "dr" draws at the end as before)
-				var late = mates.rp ? DLRPV.mateRanks(acc, sideM, seasonM, sbM, mates) : null;
-				job.sendList("mates", mates.r, late ? 0 : 1);
-				if (!late) return;
+				// (1.98 rebuild 5: names and friend marks Steam sends late go the same way, as map "mnm" {account: [name,
+				// friend]}; the job ends with "done" once both are in)
+				var late = mates.rp ? DLRPV.mateRanks(acc, sideM, seasonM, sbM, mates) : null,
+					lateN = mates.nl ? DLRPV.mateNames(acc, sideM, seasonM, sbM, mates) : null;
+				job.sendList("mates", mates.r, late || lateN ? 0 : 1);
+				if (!late && !lateN) return;
 				job.send({ k: "dr" }, 0);
-				return late.then(function (map) { job.sendMap("mrk", map || {}, 1); },
-					function () { job.send({ k: "done" }, 1); });
+				function part(p, kind) {
+					return p ? p.then(function (map) { if (map && Object.keys(map).length) job.sendMap(kind, map, 0); },
+						function () { }) : null;
+				}
+				return Promise.all([part(late, "mrk"), part(lateN, "mnm")]).then(function () { job.send({ k: "done" }, 1); });
 			}, fail);
 		} else if (part === "mh") {
 			// teammates' most played heroes in the games with / against this player (part=mh&side=&season=&ids=)
