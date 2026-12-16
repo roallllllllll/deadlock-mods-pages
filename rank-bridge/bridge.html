@@ -1109,7 +1109,9 @@ var jobs = {
 				// (build 113, bld=1: the shown deadlock-api matches' builds and damage / healing ("b", "bs" as part b sends
 				// them), then "apidone": everything from deadlock-api is in. Waits up to 30 s (build 112: 8 s, after which
 				// the game's matches came before the damage); a failed request sends what is kept)
-				function withBuilds(shown, then) {
+				// (1.98 rebuild 19, keptOnly: a kept, old history: what is kept goes out and nothing is asked, the mod's
+				// wait=1 ask right after it loads the rest)
+				function withBuilds(shown, then, keptOnly) {
 					var bids = shown.map(function (row) {
 						return row[0];
 					}).filter(function (id) { return id > 0; }).slice(0, 20).map(String);
@@ -1122,7 +1124,14 @@ var jobs = {
 						job.send({ k: "apidone" }, 0);
 						then();
 					}
+					function sendKept() {
+						var kept = DLRPV.cachedBuilds(acc, bids), mst = DLRPV.matchStats(acc, bids);
+						if (Object.keys(kept).length) job.sendMap("b", kept, 0);
+						if (Object.keys(mst).length) job.sendMap("bs", mst, 0);
+						finish();
+					}
 					if (P.get("bld") !== "1" || !bids.length) return finish();
+					if (keptOnly) return sendKept();
 					setTimeout(finish, 30000);
 					DLRPV.builds(acc, bids).then(function (out) {
 						if (done) return;
@@ -1131,21 +1140,19 @@ var jobs = {
 						if (Object.keys(mst).length) job.sendMap("bs", mst, 0);
 						finish();
 					}, function () {
-						if (done) return;
-						var kept = DLRPV.cachedBuilds(acc, bids), mst = DLRPV.matchStats(acc, bids);
-						if (Object.keys(kept).length) job.sendMap("b", kept, 0);
-						if (Object.keys(mst).length) job.sendMap("bs", mst, 0);
-						finish();
+						if (!done) sendKept();
 					});
 				}
 				if (h0.natOnly) return rest();
 				// (two=1: deadlock-api's rows and their builds first (st 1), then the list with the game's matches merged in
-				// (st 2). Without two (more rows, reloads): the merged list, then the builds of its deadlock-api rows)
-				if (two) { var shown1 = emit(h0.d, 1, 0); sendSbs(sbFor(shown1)); return withBuilds(shown1, rest); }
+				// (st 2). Without two (more rows, reloads): the merged list, then the builds of its deadlock-api rows.
+				// 1.98 rebuild 19, saved answer first: a kept, old history goes out merged at once, so the summary (Last 10,
+				// the game's matches) is whole in the first message and waits for no request)
+				if (two && !h0.stale) { var shown1 = emit(h0.d, 1, 0); sendSbs(sbFor(shown1)); return withBuilds(shown1, rest); }
 				if (P.get("bld") !== "1") return rest();
 				var shownM = emit(noNat ? h0.d : DLRPV.withNatives(acc, h0.d, 1), 0, 0);
 				sendSbs(sbFor(shownM));
-				withBuilds(shownM, function () { sendSbs(); job.send({ k: "done" }, 1); });
+				withBuilds(shownM, function () { sendSbs(); job.send({ k: "done" }, 1); }, h0.stale);
 			}, fail);
 		} else if (part === "b") {
 			var ids = String(P.get("ids") || "").split(",").filter(function (id) { return /^\d+$/.test(id); }).slice(0, 20);
