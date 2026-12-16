@@ -1620,7 +1620,7 @@ var DLRPV = (function () {
 			if (Array.isArray(mine) && mine[9]) nsb++;
 		});
 		// (Teammates' API / Vanilla box: sb only with Vanilla; null = deadlock-api's matches alone)
-		return "dlr_pv_mt16_" + acc + "_" + side + "_" + season + "_" + (sb ? "v" + nsb : "a");
+		return "dlr_pv_mt17_" + acc + "_" + side + "_" + season + "_" + (sb ? "v" + nsb : "a");
 	}
 	// (1.98 rebuild 4) the ranks loadMates left unknown (data.rp: deadlock-api's /rank answers that need a match-history
 	// ask, bridge.html rankFix): resolves {account: [badge, earlier season]}, and puts them into data and its kept copy
@@ -1924,15 +1924,17 @@ var DLRPV = (function () {
 					} } catch (err) { vn[4] = "parts failed: " + err; }
 					out.s = split;
 					// Duo Score (build 149, user's brief: "who do I play best with"), in win-% points: +6 = about 6% more wins
-					// with them than expected. Win part + play part, both scaled down for few games; recent games count more.
+					// with them than expected. Win part + play part, both scaled down for few games: each counts
+					// DUO_PAD extra average games (user 2026-12-16; was 10-60 for wins, from my duos' spread, and 10 for play).
 					// - win part: weighted win % together minus my usual win % in my OTHER party games (a party at all changes
 					//   the win rate), that leaned toward all my party games when there are few others (DUO_BASE games) ->
-					//   × n / (n + P); P (10-60) from how much my duos' results spread beyond luck (empirical Bayes), else 30
-					// - play part: each game's K+A / min, deaths / min, souls / min against my usual numbers on that hero FOR
+					//   × n / (n + DUO_PAD)
+					// - play part: each game's K+A / min, deaths / min, souls / min against my usual numbers on that game's hero FOR
 					//   THAT RESULT (winners farm more; without this it counts the wins again), averaged in log ratios ->
-					//   × n / (n + 10) -> × how much my play moves my results (slope of win on play over my games, 0.2-0.8)
-					// - row[15] score, row[18] = [win part, play part, games, weighted games] for the hover; dimmed under 10
-					var DUO_MIN = 5, DUO_BASE = 20, DUO_HALF = 180, DUO_KPAD = 10, nowS = Date.now() / 1000;
+					//   × n / (n + DUO_PAD) -> × how much my play moves my results (slope of win on play over my games, 0.2-0.8)
+					// - row[15] score (the sum of the two rounded parts), row[18] = [win part, play part, games, weighted games,
+					//   win % together, my usual win %, play vs. usual in % (null: no stats)] for the hover; dimmed under 10
+					var DUO_MIN = 5, DUO_BASE = 20, DUO_PAD = 40;
 					function weightOf(m) { return 1; } // (every game counts the same: user 2026-12-08, recency weighting taken out)
 					function inR(m) {
 						return counted(m) && !(seasonSpan && (m[M.t] < seasonSpan[0] || (seasonSpan[1] && m[M.t] >= seasonSpan[1])));
@@ -2023,29 +2025,16 @@ var DLRPV = (function () {
 						var tally = mate[row[0]];
 						row[14] = tally && tally.n > 0 ? Math.round(100 * (tally.w / tally.n - baseOf(row[0]))) : null;
 					});
-					// padding P from the spread of my duos' results beyond luck
-					var DUO_PRIOR = 30;
-					(function () {
-						var spreads = [];
-						rows.forEach(function (row) {
-							var tally = mate[row[0]];
-							if (!tally || tally.c < DUO_MIN || !(tally.n > 0)) return;
-							var base = baseOf(row[0]), diff = tally.w / tally.n - base;
-							spreads.push([diff * diff, base * (1 - base), base * (1 - base) / tally.n]);
-						});
-						if (spreads.length < 3) return;
-						var tau = 0, luck = 0;
-						spreads.forEach(function (spread) { tau += spread[0] - spread[2]; luck += spread[1]; });
-						tau /= spreads.length; luck /= spreads.length;
-						DUO_PRIOR = tau > 0 ? Math.max(10, Math.min(60, Math.round(luck / tau))) : 60;
-					})();
-					out.dp = DUO_PRIOR;
 					out.ds = Math.round(slope * 100) / 100;
 					var scored = rows.filter(function (row) { return mate[row[0]] && mate[row[0]].c >= DUO_MIN; }).map(function (row) {
 						var tally = mate[row[0]], base = baseOf(row[0]);
-						var winPart = tally.n > 0 ? 100 * (tally.w / tally.n - base) * tally.n / (tally.n + DUO_PRIOR) : 0;
-						var playPart = tally.pn > 0 ? 100 * slope * (tally.ps / tally.pn) * tally.pn / (tally.pn + DUO_KPAD) : 0;
-						row[18] = [Math.round(winPart * 10) / 10, Math.round(playPart * 10) / 10, tally.c, Math.round(tally.n * 10) / 10];
+						var winPart = tally.n > 0 ? 100 * (tally.w / tally.n - base) * tally.n / (tally.n + DUO_PAD) : 0;
+						var playPart = tally.pn > 0 ? 100 * slope * (tally.ps / tally.pn) * tally.pn / (tally.pn + DUO_PAD) : 0;
+						winPart = Math.round(winPart * 10) / 10;
+						playPart = Math.round(playPart * 10) / 10;
+						row[18] = [winPart, playPart, tally.c, Math.round(tally.n * 10) / 10,
+							tally.n > 0 ? Math.round(100 * tally.w / tally.n) : null, Math.round(100 * base),
+							tally.pn > 0 ? Math.round(100 * (Math.exp(tally.ps / tally.pn) - 1)) : null];
 						return [row, Math.round((winPart + playPart) * 10) / 10];
 					}).sort(function (a, b) { return b[1] - a[1] || b[0][2] - a[0][2]; });
 					// (each row's score at [15]: null under DUO_MIN games)
