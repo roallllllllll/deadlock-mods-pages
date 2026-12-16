@@ -13,7 +13,7 @@ var DLRPV = (function () {
 	function apiFamily(path) {
 		return "pv:" + String(path).split("?")[0].replace(/\/\d+(?=\/|$)/g, "/#");
 	}
-	// (1.98 rebuild 4: a failure that took over API_SLOW_MS (a route without answer, 10 s, then the other one) is not
+	// (1.98 rebuild 4: a failure that took over API_SLOW_MS (no answer from either route, 12 s) is not
 	// tried again: that second round made one ask cost up to ~42 s while the job held a lane of the game's client)
 	var API_SLOW_MS = 5000;
 	function api(path, fresh) {

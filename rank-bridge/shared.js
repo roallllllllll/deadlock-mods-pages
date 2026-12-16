@@ -49,13 +49,16 @@ var DLRPage = (function () {
 	}
 
 	// ---------- deadlock-api ----------
-	// Routes, tried in order: deadlock-api itself, then the mirror (some providers cut Cloudflare connections after a
-	// few KB). A route that gives no complete answer (network error, nothing for FIRST_MS, body stalls for IDLE_MS,
-	// everything past MAX_MS) hands over to the next; any HTTP status is an answer. The route that worked is
+	// Two routes: deadlock-api itself and the mirror (some providers cut Cloudflare connections after a few KB). The
+	// second is asked when the first fails, or as well when the first has sent nothing for SECOND_MS (1.98 rebuild 11).
+	// A route fails on a network error, a body that stalls for IDLE_MS, everything past MAX_MS, or when no route has
+	// sent anything SILENT_MS after the start; any HTTP status is an answer. A mirror that worked after a cut is
 	// remembered for ROUTE_MS ("dlr_via").
 	var ROUTES = ["https://api.deadlock-api.com", "https://deadlock-rank-mirror.vercel.app"];
 	var ROUTE_KEY = "dlr_via", ROUTE_MS = 6 * 3600 * 1000;
-	var FIRST_MS = 10000, IDLE_MS = 10000, MAX_MS = 120000;
+	var SECOND_MS = 4000, SILENT_MS = 12000, IDLE_MS = 10000, MAX_MS = 120000;
+	// one route after the other (strictly limited requests): the first's share of SILENT_MS
+	var TURN_MS = 8000;
 
 	function keptRoute() {
 		var v = load(ROUTE_KEY);
@@ -67,8 +70,10 @@ var DLRPage = (function () {
 	}
 
 	// One request. Resolves { status, headers, data } (data: parsed JSON when ok, else null); rejects { net: why }.
-	function fetchJson(url, fresh) {
-		return new Promise(function (resolve, reject) {
+	// silentMs: how long it may send nothing; onSent: called once it sends something. The promise's stop() drops it.
+	function fetchJson(url, fresh, silentMs, onSent) {
+		var stop = null;
+		var asked = new Promise(function (resolve, reject) {
 			var t0 = Date.now(), timer = null, over = false, ctl = null;
 			try { ctl = new AbortController(); } catch (e) { }
 
@@ -90,7 +95,8 @@ var DLRPage = (function () {
 				finish(true, { status: r.status, headers: r.headers, data: data });
 			}
 
-			watch(FIRST_MS, "no answer");
+			stop = function () { finish(false, "dropped"); };
+			watch(silentMs, "no answer");
 			var opts = {};
 			if (ctl) opts.signal = ctl.signal;
 			// fresh: skip the browser cache (deadlock-api allows 5 minutes)
@@ -98,6 +104,7 @@ var DLRPage = (function () {
 
 			fetch(url, opts).then(function (r) {
 				if (over) return;
+				onSent();
 				if (!r.ok) return answer(r, null);
 				var rd = null;
 				try { if (r.body && r.body.getReader && typeof TextDecoder === "function") rd = r.body.getReader(); } catch (e) { }
@@ -121,30 +128,55 @@ var DLRPage = (function () {
 				return next();
 			}).catch(function (e) { finish(false, String(e && e.message || e)); });
 		});
+		asked.stop = stop;
+		return asked;
 	}
 
-	// deadlock-api path through the routes, the remembered one first.
-	function apiFetch(path, fresh) {
+	// deadlock-api path through the routes, the remembered one first. The first route's answer is final, whatever its
+	// status; an HTTP error of the second counts only once the first has failed. inTurn: never both at once.
+	function apiFetch(path, fresh, inTurn) {
 		var first = keptRoute();
 		var order = first ? [first].concat(ROUTES.filter(function (w) { return w !== first; })) : ROUTES.slice();
-		// (1.98 rebuild 4: the mirror is kept only after deadlock-api's own route was cut mid-answer (stalled / body), the
-		// mirror's reason to exist; a slow or failed ask ("no answer", Failed to fetch: also deadlock-api's 504 without
-		// CORS) uses it for that ask only: the mirror reaches the same deadlock-api, and a kept mirror made every ask of the
-		// next 6 h go there first; a kept one is not renewed by its answers: it ends ROUTE_MS after the cut)
-		var i = 0, cut = false;
-		function attempt(lastErr) {
-			if (i >= order.length) return Promise.reject(lastErr || { net: "no route" });
-			var w = order[i++];
-			return fetchJson(w + path, fresh).then(function (x) {
-				if (w === ROUTES[0] ? first : cut) keepRoute(w);
-				return x;
-			}, function (e) {
-				if (w === ROUTES[0] && /^(stalled|body|broken body)/.test(String(e && e.net || ""))) cut = true;
-				return attempt(e);
-			});
-		}
-		return attempt();
+		return new Promise(function (resolve, reject) {
+			var t0 = Date.now(), timer = null, reqs = [], failed = [], held = null, sent = false, cut = false;
+
+			// (1.98 rebuild 4: the mirror is kept only after deadlock-api's own route was cut mid-answer (stalled / body),
+			// the mirror's reason to exist; after a slow or failed ask ("no answer", Failed to fetch: also deadlock-api's
+			// 504 without CORS) it serves that ask only: it reaches the same deadlock-api, and a kept mirror made every ask
+			// of the next 6 h go there first. A kept one is not renewed by its answers: it ends ROUTE_MS after the cut, or
+			// when it fails and deadlock-api answers)
+			function done(n, x) {
+				clearTimeout(timer);
+				if (order[n] === ROUTES[0] ? first && failed[0] : cut) keepRoute(order[n]);
+				reqs.forEach(function (req) { req.stop(); });
+				resolve(x);
+			}
+			function ask(n) {
+				clearTimeout(timer);
+				// (the other route sent something before it failed: this one gets the full time)
+				var ms = n === 0 && inTurn ? TURN_MS : sent ? SILENT_MS : SILENT_MS - (Date.now() - t0);
+				reqs[n] = fetchJson(order[n] + path, fresh, ms, function () {
+					sent = true;
+					if (n === 0) clearTimeout(timer);
+				});
+				reqs[n].then(function (x) {
+					if (n === 1 && !failed[0] && (x.status < 200 || x.status > 299)) held = x;
+					else done(n, x);
+				}, function (e) {
+					failed[n] = e;
+					if (order[n] === ROUTES[0] && /^(stalled|body|broken body)/.test(String(e && e.net || ""))) cut = true;
+					if (held) done(1, held);
+					else if (!reqs[1]) ask(1);
+					else if (failed[0] && failed[1]) reject(e);
+				});
+			}
+			ask(0);
+			if (!inTurn) timer = setTimeout(function () { ask(1); }, SECOND_MS);
+		});
 	}
+
+	// Families deadlock-api allows only a few requests an hour (single match metadata, bridge.html teamFill)
+	var IN_TURN = { tfm: 1 };
 
 	// Cooldowns per family ("dlr_cool_<family>": ms timestamp), shared with bridge.html.
 	function coolKey(family) { return "dlr_cool_" + family; }
@@ -158,7 +190,7 @@ var DLRPage = (function () {
 	function get(path, family, fresh) {
 		var left = family ? coolLeft(family) : 0;
 		if (left > 0) return Promise.reject("cooldown " + Math.ceil(left / 1000) + "s");
-		return apiFetch(path, fresh).then(function (r) {
+		return apiFetch(path, fresh, IN_TURN[family]).then(function (r) {
 			if (r.status === 429 && family) {
 				var s = 0;
 				try { s = +r.headers.get("retry-after"); } catch (e) { }
