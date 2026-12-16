@@ -65,10 +65,17 @@ var DLRStyle = (function () {
 
 	// ---------- loading ----------
 
+	// 1.98 rebuild 9: saved answer first, as pvdata.js keptFirst: while the bridge's first pass runs, kept() answers from
+	// a kept copy however old and counts it in state.stale
+	var kfState = null;
+	function keptFirst(state) { kfState = state || null; }
+
 	// kept copy younger than ttl, else load and keep; a failed load falls back to any kept copy
 	function kept(key, ttl, load) {
 		var hit = DLRPage.read(key, ttl);
 		if (hit) return Promise.resolve(hit.d);
+		var saved = kfState ? DLRPage.read(key) : null;
+		if (saved) return kfState.stale++, Promise.resolve(saved.d);
 		return load().then(function (d) {
 			DLRPage.write(key, { d: d });
 			return d;
@@ -223,5 +230,5 @@ var DLRStyle = (function () {
 		});
 	}
 
-	return { load: load };
+	return { load: load, keptFirst: keptFirst };
 })();

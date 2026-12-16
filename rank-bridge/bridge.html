@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=c87c706be3"></script><script src="playstyle.js?v=9de9631c0e"></script><script src="pvdata.js?v=37b142f31d"></script><script>
+<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=c87c706be3"></script><script src="playstyle.js?v=55207912e3"></script><script src="pvdata.js?v=37b142f31d"></script><script>
 // Bridge page of the Deadlock rank mod, opened by the game in a hidden HTML panel (the game's HTML panels only open
 // http(s) pages, so it is hosted on GitHub Pages):
 //   bridge.html#job=<profile|ranks|allbadges|party>&p=<title prefix>&q=<request id>
@@ -1500,7 +1500,7 @@ var jobs = {
 // "done", as before. Else "kf" (the game draws now, and lets an urgent ask take this lane), then pass 2 as before
 // (old copies load and are saved), its messages held back: if they differ from pass 1's, "new" and pass 2's messages
 // go out (the game redraws), then "done". A failed pass 2 changes nothing (the saved answer stays).
-var KF_PARTS = /^(heroes|mates|rh|ib|vr|rcx|stats)$/, KF_SKIP = /^(dr|mrk|mnm|done)$/;
+var KF_PARTS = /^(heroes|mates|rh|ib|vr|rcx|stats|style)$/, KF_SKIP = /^(dr|mrk|mnm|done)$/;
 function kfPass(job, out, live, full) {
 	var pass = Object.create(job);
 	pass.full = full;
@@ -1517,8 +1517,10 @@ function kfPass(job, out, live, full) {
 function kfRun(job) {
 	var st = { stale: 0 }, one = [], two = [], acc = job.P.get("acc") || "";
 	DLRPV.keptFirst(st);
+	DLRStyle.keptFirst(st);
 	kfPass(job, one, 1, 0).then(function () {
 		DLRPV.keptFirst(null);
+		DLRStyle.keptFirst(null);
 		// (nothing old, or pass 1 failed: as before)
 		if (!st.stale || one.some(function (m) { return m.k === "e"; })) return job.send({ k: "done" }, 1);
 		job.send({ k: "kf" }, 0);
