@@ -10,7 +10,7 @@
 // badge + 1000 ("last season's"); with sz=2 also + 10000 * the ranked win streak (current season only). Older builds
 // get the plain badge.
 var MAX_MESSAGE = 1800;
-var SPACING_MS = 100;   // time between two titles, so the game sees every one of them (250 until 1.98 rebuild 12)
+var SPACING_MS = 250;   // time between two titles, so the game sees every one of them (100 in 1.98 rebuild 12: one may have been lost)
 var ACK_MS = 50;        // a job with no answer by then says "started" (1.98 rebuild 10)
 var queue = [], busy = false, seq = 0, current = null;
 
@@ -21,9 +21,7 @@ function next() {
 	if (item.ack) document.title = item.ack;
 	else {
 		seq++;
-		item.job.n++;
-		// n: 1, 2, 3 ... within the job, so the game notices a title it never saw (PROBE 40)
-		document.title = item.job.prefix + JSON.stringify({ q: item.job.req, s: seq, n: item.job.n, f: item.fin ? 1 : 0, d: item.data });
+		document.title = item.job.prefix + JSON.stringify({ q: item.job.req, s: seq, f: item.fin ? 1 : 0, d: item.data });
 	}
 	setTimeout(next, SPACING_MS);
 }
@@ -197,7 +195,6 @@ function Job(params) {
 	this.P = params;
 	this.prefix = params.get("p") || "";
 	this.req = Number(params.get("q"));
-	this.n = 0;           // messages set as the title so far
 	this.asked = false;   // an answer was queued
 }
 
@@ -1004,7 +1001,7 @@ var jobs = {
 			try { nl = JSON.parse(P.get("nl") || "null"); } catch (x) { nl = null; }
 			nlAdd(nl);
 			// (build 115, sb=1: the scoreboards kept for this account ("sbs": match id -> {p: {acc: [...]}, dur, t}), so rows
-			// fill in from them after a restart. 1.90 rebuild 2: ~70 kept ones are ~14 titles (1.4 s at 100 ms), and every
+			// fill in from them after a restart. 1.90 rebuild 2: ~70 kept ones are ~14 titles (3.5 s at 250 ms), and every
 			// message after them waited (first the rows, then the rows' builds, then the game's rows). Now each list of
 			// rows is followed at once by the kept ones its shown rows may use (sbFor: same id, a start within 2 days, or a
 			// length within 3 s: the mod joins game rows without an id by length), the rest after the game's rows; the
