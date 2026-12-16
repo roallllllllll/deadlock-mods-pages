@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=c87c706be3"></script><script src="playstyle.js?v=55207912e3"></script><script src="pvdata.js?v=37b142f31d"></script><script>
+<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=fcd61c4c36"></script><script src="playstyle.js?v=55207912e3"></script><script src="pvdata.js?v=8c5f3437d1"></script><script>
 // Bridge page of the Deadlock rank mod, opened by the game in a hidden HTML panel (the game's HTML panels only open
 // http(s) pages, so it is hosted on GitHub Pages):
 //   bridge.html#job=<profile|ranks|allbadges|party>&p=<title prefix>&q=<request id>
@@ -11,6 +11,7 @@
 // get the plain badge.
 var MAX_MESSAGE = 1800;
 var SPACING_MS = 250;   // time between two titles, so the game sees every one of them
+var ACK_MS = 50;        // a job with no answer by then says "started" (1.98 rebuild 10)
 var queue = [], busy = false, seq = 0, current = null;
 
 function next() {
@@ -20,7 +21,9 @@ function next() {
 	if (item.ack) document.title = item.ack;
 	else {
 		seq++;
-		document.title = item.job.prefix + JSON.stringify({ q: item.job.req, s: seq, f: item.fin ? 1 : 0, d: item.data });
+		item.job.n++;
+		// n: 1, 2, 3 ... within the job, so the game notices a title it never saw (PROBE 40)
+		document.title = item.job.prefix + JSON.stringify({ q: item.job.req, s: seq, n: item.job.n, f: item.fin ? 1 : 0, d: item.data });
 	}
 	setTimeout(next, SPACING_MS);
 }
@@ -194,23 +197,16 @@ function Job(params) {
 	this.P = params;
 	this.prefix = params.get("p") || "";
 	this.req = Number(params.get("q"));
-	this.t0 = Date.now();
+	this.n = 0;           // messages set as the title so far
+	this.asked = false;   // an answer was queued
 }
 
 Job.prototype.send = function (data, fin) {
 	if (current !== this) return;
-	// PROBE 37 (1.98 rebuild 3, removable, PROBES.md): before a pv job's last answer, what the page did for it (kind
-	// "tm", d: "what result +start/length ms; ...", cut to one message)
-	var tmRows = null;
-	if (fin && !this.tmSent && this.P.get("job") === "pv") try { tmRows = DLRPage.probeSince(this.t0); } catch (e) { }
-	if (Array.isArray(tmRows)) {
-		this.tmSent = 1;
-		var t0 = this.t0, text = tmRows.map(function (row) {
-			return row[0] + (row[1] ? " " + row[1] : "") + " +" + (row[2] - t0) + (row[3] ? "/" + row[3] : "");
-		}).join("; ");
-		if (text.length > MAX_MESSAGE - 100) text = text.slice(0, MAX_MESSAGE - 100) + " ...";
-		queue.push({ job: this, data: { k: "tm", d: text + " | total " + (Date.now() - t0) }, fin: 0 });
-	}
+	// (an answer says as much as a "started" still waiting to go out)
+	var job = this;
+	if (!this.asked) queue = queue.filter(function (item) { return !(item.ack && item.job === job); });
+	this.asked = true;
 	queue.push({ job: this, data: data, fin: fin });
 	if (!busy) next();
 };
@@ -1279,10 +1275,8 @@ var jobs = {
 				seasonM = P.get("season") || "all", sbM = null;
 			DLRPV.setNl(nlKept());
 			(vanM ? DLRPV.history(acc).then(function (hist) {
-				DLRPage.mark("hist"); // PROBE 37
 				return teamFillFor(acc, hist.d, 6000);
 			}, function () { return null; }) : Promise.resolve(null)).then(function () {
-				if (vanM) DLRPage.mark("fill"); // PROBE 37
 				return DLRPV.mates(acc, sideM, seasonM, sbM = vanM ? sbKept() : null);
 			}).then(function (mates) {
 				job.send({ k: "msum", s: mates.s || null, b: mates.b || null, vn: mates.vn || null }, 0);
@@ -1548,12 +1542,14 @@ function start() {
 	current = job;
 	// messages still waiting from the previous job are of no use any more
 	queue = queue.filter(function (item) { return item.job === job; });
-	// 1.98: "ACK<prefix><req>" first, so the mod knows the page got the job and waits past its 12 s "unreachable"
-	// check for slow deadlock-api answers. Older mod builds take only titles that start with the prefix: they ignore it
-	if (job.prefix) {
+	// 1.98: "ACK<prefix><req>" when the answer takes a moment, so the mod knows the page got the job and waits past its
+	// 12 s "unreachable" check for slow deadlock-api answers. Older mod builds take only titles that start with the
+	// prefix: they ignore it. (rebuild 10: not for an answer that is there at once: each title costs SPACING_MS)
+	if (job.prefix) setTimeout(function () {
+		if (current !== job || job.asked) return;
 		queue.unshift({ job: job, ack: "ACK" + job.prefix + job.req });
 		if (!busy) next();
-	}
+	}, ACK_MS);
 	(jobs[job.P.get("job")] || function () { job.send({ k: "e", e: "unknown job" }, 1); })(job);
 }
 

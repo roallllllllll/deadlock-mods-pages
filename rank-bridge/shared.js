@@ -123,21 +123,6 @@ var DLRPage = (function () {
 		});
 	}
 
-	// PROBE 37 (1.98 rebuild 3, removable, PROBES.md): what this page did, for the game's log: [what, result, start
-	// ms, length ms]; a request's what is its route (numbers -> #, query flags that matter kept), result its status or
-	// network error ("m" = the mirror route); mark(name) adds a step. bridge.html sends a pv job's part as kind "tm".
-	var probeLog = [];
-	function probeAsk(path, result, t0) {
-		var route = String(path).split("?")[0].replace(/^\/v\d\//, "").replace(/\/\d+(?=\/|$)/g, "/#");
-		if (/same_party=true/.test(path)) route += "?sp";
-		var badge = /min_average_badge=(\d+)/.exec(path);
-		if (badge) route += "?b" + badge[1];
-		probeLog.push([route, String(result), t0, Date.now() - t0]);
-		if (probeLog.length > 400) probeLog.splice(0, 100);
-	}
-	function mark(name) { probeLog.push(["@" + name, "", Date.now(), 0]); }
-	function probeSince(t0) { return probeLog.filter(function (row) { return row[2] >= t0; }); }
-
 	// deadlock-api path through the routes, the remembered one first.
 	function apiFetch(path, fresh) {
 		var first = keptRoute();
@@ -149,13 +134,11 @@ var DLRPage = (function () {
 		var i = 0, cut = false;
 		function attempt(lastErr) {
 			if (i >= order.length) return Promise.reject(lastErr || { net: "no route" });
-			var w = order[i++], t0 = Date.now();
+			var w = order[i++];
 			return fetchJson(w + path, fresh).then(function (x) {
-				probeAsk(path, (ROUTES.indexOf(w) ? "m" : "") + x.status, t0);
 				if (w === ROUTES[0] ? first : cut) keepRoute(w);
 				return x;
 			}, function (e) {
-				probeAsk(path, (ROUTES.indexOf(w) ? "m" : "") + (e && e.net || e), t0);
 				if (w === ROUTES[0] && /^(stalled|body|broken body)/.test(String(e && e.net || ""))) cut = true;
 				return attempt(e);
 			});
@@ -406,7 +389,7 @@ var DLRPage = (function () {
 	}
 
 	return {
-		params: params, tell: tell, esc: esc, read: read, write: write, get: get, apiFetch: apiFetch, mark: mark, probeSince: probeSince,
+		params: params, tell: tell, esc: esc, read: read, write: write, get: get, apiFetch: apiFetch,
 		MAX_TIER: MAX_TIER, COLORS: COLORS, ROMAN: ROMAN, split: split, range: range, progress: progress, curve: curve,
 		seasons: seasons, loadSeasons: loadSeasons, seasonAt: seasonAt, RANK_BASE: RANK_BASE, winPts: winPts,
 		r2: r2, monotonePath: monotonePath, lift: lift, date: date

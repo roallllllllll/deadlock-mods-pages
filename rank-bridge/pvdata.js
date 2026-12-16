@@ -1746,13 +1746,11 @@ var DLRPV = (function () {
 				return plain();
 			});
 		}).then(function (kept) {
-			DLRPage.mark("list"); // PROBE 37
 			est = kept.est;
 			// (copies: the merge below replaces rows, never edits the kept ones)
 			return kept.r.map(function (row) { return [row[0], row[1], row[2], (row[3] || []).slice()]; });
 		});
-		var histP = history(acc, false).then(function (h) { DLRPage.mark("hist"); return h; }); // PROBE 37 (mark)
-		return Promise.all([load, histP.catch(function () { return { d: [] }; })]).then(function (both) {
+		return Promise.all([load, history(acc, false).catch(function () { return { d: [] }; })]).then(function (both) {
 			var list = both[0], mh = both[1].d, startOf = {}, byId = {};
 			// (build 160: the game-only matches with a read scoreboard and teams join the history here)
 			var sbx = sbGames(acc, mh, sb);
@@ -1774,7 +1772,6 @@ var DLRPV = (function () {
 				all[0]++; all[1] += m[M.win];
 				if (m[M.nat] !== 1) { all[2] += m[M.k] || 0; all[3] += m[M.d] || 0; all[4] += m[M.a] || 0; }
 			});
-			DLRPage.mark("merge"); // PROBE 37
 			var ranks = list.length ? api("/v1/players/rank?account_ids=" +
 				list.map(function (row) { return row[0]; }).join(",")).then(function (rankList) {
 				// (build 137: an answer without the newest match's rank data keeps the last known badge, bridge.html rankFix;
