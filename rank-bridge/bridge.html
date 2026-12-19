@@ -824,6 +824,8 @@ var jobs = {
 		var oldHistory = storedHistory(acc);
 		if (saved.t) give({ k: "t", d: saved.t, full: saved.full });
 		if (saved.u) give({ k: "u", d: saved.u });
+		if (saved.r) give({ k: "r", d: saved.r });
+		if (saved.st) give({ k: "st", d: saved.st });
 		if (saved.p) give({ k: "p", d: saved.p });
 		if (saved.g) give({ k: "g", d: saved.g });
 		if (saved.pk) give({ k: "pk", d: saved.pk });
@@ -917,7 +919,7 @@ var jobs = {
 		// the history the mod's profile page keeps on disk too (one taken in the last PROFILE_MH_FRESH_MS counts as
 		// fresh, so a player met again soon costs no look-up, and his profile opens at once)
 		var history = DLRPV.history(acc, true, PROFILE_MH_FRESH_MS).then(function (hist) {
-			var all = hist.d, M = DLRPV.M, totals = [0, 0, 0], unranked = [0, 0];
+			var all = hist.d, M = DLRPV.M, totals = [0, 0, 0], unranked = [0, 0], ranked = [0, 0];
 			all.forEach(function (row) {
 				if (!DLRPV.counted(row)) return;
 				totals[0]++;
@@ -925,6 +927,8 @@ var jobs = {
 				totals[2] += row[M.lh] || 0;
 				// (1.94 rebuild 24, user 2026-12-13: unranked games and wins apart, for the smurf mark's unranked check)
 				if (row[M.mode] === 1) { unranked[0]++; unranked[1] += row[M.win] ? 1 : 0; }
+				// (1.98 rebuild 31, user 2026-12-18: and ranked ones, for the smurf mark's ranked check)
+				if (row[M.mode] === 4) { ranked[0]++; ranked[1] += row[M.win] ? 1 : 0; }
 			});
 			// the start of the first match deadlock-api knows of him
 			var first = 0;
@@ -941,6 +945,20 @@ var jobs = {
 			saved.u = unranked;
 			store(acc, saved);
 			give({ k: "u", d: unranked });
+			saved.r = ranked;
+			give({ k: "r", d: ranked });
+			// (1.98 rebuild 31, user 2026-12-18: the win streak of the match type being played) wins in a row up to the
+			// newest match of each type: [ranked, unranked, Street Brawl]; bots / lobbies count as none
+			var streaks = [0, 0, 0], going = [1, 1, 1];
+			all.slice().sort(function (a, b) { return b[M.t] - a[M.t]; }).forEach(function (row) {
+				var kind = row[M.mode] === 2 || row[M.mode] === 3 ? -1 : row[M.gmode] === 4 ? 2
+					: row[M.gmode] !== 1 ? -1 : row[M.mode] === 4 ? 0 : row[M.mode] === 1 ? 1 : -1;
+				if (kind < 0 || !going[kind]) return;
+				if (row[M.win]) streaks[kind] = Math.min(99, streaks[kind] + 1); else going[kind] = 0;
+			});
+			saved.st = streaks;
+			store(acc, saved);
+			give({ k: "st", d: streaks });
 			var points = rankPoints(all);
 			storeHistory(acc, points);
 			give({ k: "h", d: points.length });
