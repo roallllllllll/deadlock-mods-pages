@@ -805,6 +805,22 @@ function freshRanks(job, accs, known) {
 		.catch(function (err) { job.send({ k: "e", e: String(err) }, 1); });
 }
 
+// (1.98 rebuild 31, user 2026-12-18: the win streak of the match type being played) wins in a row up to the newest
+// match of each type: [ranked, unranked, Street Brawl]; bots / lobbies count as none.
+// (rebuild 34, user 2026-12-19: deadlock-api's history can miss matches, even one from the middle of a day, so the
+// game's own rows kept for the player (their profile's boxes and All matches pages: the user's and friends' profiles
+// opened) are joined in first; Not Scored rows stay out)
+function streakRows(acc, all) {
+	var M = DLRPV.M, streaks = [0, 0, 0], going = [1, 1, 1];
+	DLRPV.withNatives(acc, all).slice().sort(function (a, b) { return b[M.t] - a[M.t]; }).forEach(function (row) {
+		var kind = row[M.mode] === 2 || row[M.mode] === 3 ? -1 : row[M.gmode] === 4 ? 2
+			: row[M.gmode] !== 1 ? -1 : row[M.mode] === 4 ? 0 : row[M.mode] === 1 ? 1 : -1;
+		if (kind < 0 || !going[kind]) return;
+		if (row[M.win]) streaks[kind] = Math.min(99, streaks[kind] + 1); else going[kind] = 0;
+	});
+	return streaks;
+}
+
 var jobs = {
 	// one player's profile: accuracy / headshot rate, total games / wins / last hits, rank progress and the ranked
 	// history (kept for the rank history chart; the game is told how many matches it has).
@@ -947,18 +963,9 @@ var jobs = {
 			give({ k: "u", d: unranked });
 			saved.r = ranked;
 			give({ k: "r", d: ranked });
-			// (1.98 rebuild 31, user 2026-12-18: the win streak of the match type being played) wins in a row up to the
-			// newest match of each type: [ranked, unranked, Street Brawl]; bots / lobbies count as none
-			var streaks = [0, 0, 0], going = [1, 1, 1];
-			all.slice().sort(function (a, b) { return b[M.t] - a[M.t]; }).forEach(function (row) {
-				var kind = row[M.mode] === 2 || row[M.mode] === 3 ? -1 : row[M.gmode] === 4 ? 2
-					: row[M.gmode] !== 1 ? -1 : row[M.mode] === 4 ? 0 : row[M.mode] === 1 ? 1 : -1;
-				if (kind < 0 || !going[kind]) return;
-				if (row[M.win]) streaks[kind] = Math.min(99, streaks[kind] + 1); else going[kind] = 0;
-			});
-			saved.st = streaks;
+			saved.st = streakRows(acc, all);
 			store(acc, saved);
-			give({ k: "st", d: streaks });
+			give({ k: "st", d: saved.st });
 			var points = rankPoints(all);
 			storeHistory(acc, points);
 			give({ k: "h", d: points.length });
