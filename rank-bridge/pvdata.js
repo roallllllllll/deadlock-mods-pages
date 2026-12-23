@@ -1842,15 +1842,31 @@ var DLRPV = (function () {
 			var all = mateFriends(acc, ids.map(function (x) { return [x]; }), profiles);
 			return ids.filter(function (x) { return all[x]; });
 		});
+		// (user 2026-12-23: also everyone on the Teammates "with" list: ever in the party; when deadlock-api flags no
+		// party for this player, the list's own fallback, the 60 most played with)
 		var party = cached("dlr_pv_pm1_" + acc, 30 * MIN, function () {
 			return api("/v1/players/" + acc + "/mate-stats?same_party=true&min_matches_played=1").then(function (list) {
 				var out = {};
 				(list || []).forEach(function (row) { (row.matches || []).slice(-200).forEach(function (match) { (out[match] = out[match] || []).push(row.mate_id); }); });
 				return out;
 			});
-		}).then(function (byMatch) { return byMatch[id] || []; });
+		}).then(function (byMatch) {
+			var ever = [];
+			Object.keys(byMatch).forEach(function (key) { ever = ever.concat(byMatch[key]); });
+			if (ever.length || !ids || !ids.length) return { now: byMatch[id] || [], ever: ever };
+			return cached("dlr_pv_pmp_" + acc, 30 * MIN, function () {
+				return api("/v1/players/" + acc + "/mate-stats").then(function (list) {
+					return (list || []).slice().sort(function (a, b) { return b.matches_played - a.matches_played; })
+						.slice(0, 60).map(function (row) { return row.mate_id; });
+				});
+			}).then(function (top) { return { now: byMatch[id] || [], ever: top }; });
+		});
 		return Promise.all([party, friends]).then(function (both) {
-			return both[0].concat(both[1].filter(function (x) { return both[0].indexOf(x) < 0; }));
+			var ever = both[0].ever.map(String), out = both[0].now.slice(), have = out.map(String);
+			(ids || []).forEach(function (x) {
+				if (have.indexOf(String(x)) < 0 && (ever.indexOf(String(x)) >= 0 || both[1].indexOf(x) >= 0)) out.push(x);
+			});
+			return out;
 		});
 	}
 
