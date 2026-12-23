@@ -1835,14 +1835,23 @@ var DLRPV = (function () {
 		});
 	}
 	// who was in this player's party in match id: account ids ([] = none, or deadlock-api has no party flag for them)
-	function partyOf(acc, id) {
-		return cached("dlr_pv_pm1_" + acc, 30 * MIN, function () {
+	// ids: players of the match; those who are Steam friends of acc (either way, as Teammates marks them: mateFriends)
+	// are added to the party
+	function partyOf(acc, id, ids) {
+		var friends = !ids || !ids.length ? Promise.resolve([]) : steamProfiles([Number(acc)].concat(ids)).then(function (profiles) {
+			var all = mateFriends(acc, ids.map(function (x) { return [x]; }), profiles);
+			return ids.filter(function (x) { return all[x]; });
+		});
+		var party = cached("dlr_pv_pm1_" + acc, 30 * MIN, function () {
 			return api("/v1/players/" + acc + "/mate-stats?same_party=true&min_matches_played=1").then(function (list) {
 				var out = {};
 				(list || []).forEach(function (row) { (row.matches || []).slice(-200).forEach(function (match) { (out[match] = out[match] || []).push(row.mate_id); }); });
 				return out;
 			});
 		}).then(function (byMatch) { return byMatch[id] || []; });
+		return Promise.all([party, friends]).then(function (both) {
+			return both[0].concat(both[1].filter(function (x) { return both[0].indexOf(x) < 0; }));
+		});
 	}
 
 	// ---------- the drawers' Vs Others rows ----------

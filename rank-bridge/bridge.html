@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=708b294fc6"></script><script src="playstyle.js?v=55207912e3"></script><script src="pvdata.js?v=750686affd"></script><script>
+<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=708b294fc6"></script><script src="playstyle.js?v=55207912e3"></script><script src="pvdata.js?v=9cf8bf0ec0"></script><script>
 // Bridge page of the Deadlock rank mod, opened by the game in a hidden HTML panel (the game's HTML panels only open
 // http(s) pages, so it is hosted on GitHub Pages):
 //   bridge.html#job=<profile|ranks|allbadges|party>&p=<title prefix>&q=<request id>
@@ -1208,8 +1208,10 @@ var jobs = {
 				job.send({ k: "done" }, 1);
 			}, fail);
 		} else if (part === "pm") {
-			// who was in the player's party in one match (part=pm&id=)
-			DLRPV.partyOf(acc, Number(P.get("id")) || 0).then(function (ids) { job.send({ k: "pm", d: ids }, 1); }, fail);
+			// who was in the player's party in one match, and which of its players (ids=) are Steam friends of theirs
+			// (part=pm&id=&ids=)
+			var ids = String(P.get("ids") || "").split(",").map(Number).filter(Boolean).slice(0, 12);
+			DLRPV.partyOf(acc, Number(P.get("id")) || 0, ids).then(function (out) { job.send({ k: "pm", d: out }, 1); }, fail);
 		} else if (part === "x16") {
 			// the drawers' Vs Others rows (kind=hero&hero=&tier=&un= | match&id=&hero= | mate&mate=&mside=): kind "x16",
 			// {y, r, n} in pvdata.js vrRow's shape (heroRows, matchRows, mateRows)
