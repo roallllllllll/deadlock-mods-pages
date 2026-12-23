@@ -1845,6 +1845,100 @@ var DLRPV = (function () {
 		}).then(function (byMatch) { return byMatch[id] || []; });
 	}
 
+	// ---------- the drawers' Vs Others rows ----------
+	// Both sides in vrRow's shape (match totals; [1] the length). A row made from one match's details also has [21]
+	// objective damage, which game-stats lacks. Shot, crit and buff numbers a match lacks are null.
+	function finalRow(player, duration) {
+		var snaps = (player.stats || []).filter(function (snap) { return snap && typeof snap.player_damage === "number"; });
+		if (!snaps.length) return null;
+		var s = snaps.reduce(function (a, b) { return (b.time_stamp_s || 0) >= (a.time_stamp_s || 0) ? b : a; });
+		function ratio(a, b) { return b > 0 ? a / b : null; }
+		var buffs = player.power_up_buffs ? player.power_up_buffs.reduce(function (n, b) {
+			return n + (b.is_permanent ? b.value || 0 : 0);
+		}, 0) : null;
+		return [1, duration || 0, player.kills || 0, player.deaths || 0, player.assists || 0, player.net_worth || 0,
+			player.last_hits || 0, player.denies || 0, s.player_damage || 0, s.player_damage_taken || 0,
+			s.damage_mitigated || 0, s.player_healing || 0, s.self_healing || 0,
+			ratio(s.shots_hit || 0, (s.shots_hit || 0) + (s.shots_missed || 0)),
+			ratio(s.hero_bullets_hit_crit || 0, s.hero_bullets_hit || 0),
+			null === buffs || !(duration > 0) ? null : buffs / (duration / 60), 0, 0, 0, 0, 0, s.boss_damage || 0];
+	}
+	function avgRows(rows) {
+		return rows[0].map(function (v, i) {
+			if (i === 0) return rows.length;
+			var known = rows.filter(function (r) { return r[i] !== null; });
+			if (!known.length) return null;
+			return Math.round(1000 * known.reduce(function (a, r) { return a + r[i]; }, 0) / known.length) / 1000;
+		});
+	}
+	// {match id: {account: row}} of up to 20 matches, the named accounts only
+	function finalRows(ids, accs) {
+		return api("/v1/matches/metadata?match_ids=" + ids.join(",") + "&include_info=true&include_player_info=true" +
+			"&include_player_kda=true&include_player_stats=true&account_ids=" + accs.join(",") + "&only_filtered_players=true")
+			.then(function (list) {
+				var out = {};
+				(list || []).forEach(function (meta) {
+					var rows = out[meta.match_id] = {};
+					(meta.players || []).forEach(function (player) {
+						var row = finalRow(player, meta.duration_s);
+						if (row) rows[player.account_id] = { r: row, team: String(player.team) };
+					});
+				});
+				return out;
+			});
+	}
+	function gameStats(query) {
+		return api("/v1/analytics/game-stats?game_mode=normal" + query).then(vrRow);
+	}
+	// y: this player on the hero (the last VR_DAYS days, all time with too few), r: the others at the rank on it
+	function heroRows(acc, hero, tier, vsAll) {
+		hero = Math.floor(Number(hero) || 0);
+		tier = vsAll ? 0 : Math.max(0, Math.min(11, Math.floor(Number(tier) || 0)));
+		var mine = "&account_ids=" + acc + "&hero_ids=" + hero, since = "&min_unix_timestamp=" + vrSince();
+		var y = cached("dlr_pv_xhy_" + acc + "_" + hero, 30 * MIN, function () {
+			return gameStats(mine + since).then(function (row) { return row && row[0] >= VR_MIN ? row : gameStats(mine); });
+		});
+		var r = cached("dlr_pv_xhr_" + hero + "_" + (vsAll ? "u" : tier), VR_KEEP, function () {
+			return gameStats("&hero_ids=" + hero + since + vrMode(tier, vsAll));
+		});
+		return Promise.all([y, r]).then(function (both) { return { y: both[0], r: both[1] }; });
+	}
+	// y: one match of this player, r: the player's usual on that hero (all time)
+	function matchRows(acc, id, hero) {
+		hero = Math.floor(Number(hero) || 0);
+		var y = cached("dlr_pv_xm_" + acc + "_" + id, DAYMS, function () {
+			return finalRows([id], [acc]).then(function (all) {
+				var mine = (all[id] || {})[acc];
+				return mine ? mine.r : Promise.reject("no details");
+			});
+		});
+		var r = cached("dlr_pv_xhu_" + acc + "_" + hero, 30 * MIN, function () {
+			return gameStats("&account_ids=" + acc + "&hero_ids=" + hero);
+		});
+		return Promise.all([y, r]).then(function (both) { return { y: both[0], r: both[1] }; });
+	}
+	// y / r: this player's and the other's average over their newest shared matches (side "with": one team, "vs": two);
+	// n: how many of them had details for both
+	function mateRows(acc, mate, side, sb) {
+		return cached("dlr_pv_xt_" + acc + "_" + mate + "_" + side, 15 * MIN, function () {
+			return mateIds(acc, Number(mate), side, sb).then(function (byId) {
+				var ids = Object.keys(byId).map(Number).filter(function (id) { return id > 0; })
+					.sort(function (a, b) { return b - a; }).slice(0, 20);
+				if (!ids.length) return { n: 0, y: null, r: null };
+				return finalRows(ids, [acc, mate]).then(function (all) {
+					var y = [], r = [];
+					Object.keys(all).forEach(function (id) {
+						var me = all[id][acc], him = all[id][mate];
+						if (!me || !him || (me.team === him.team) !== (side !== "vs")) return;
+						y.push(me.r);
+						r.push(him.r);
+					});
+					return y.length ? { n: y.length, y: avgRows(y), r: avgRows(r) } : { n: 0, y: null, r: null };
+				});
+			});
+		});
+	}
+
 	function loadMates(acc, side, season, sb, mode) {
 		var query = rangeQuery(seasonRange(season)) + "&min_matches_played=2";
 		// deadlock-api's party flag is missing for some accounts' matches (same_party=true answers [] for them, while the
@@ -2368,7 +2462,7 @@ var DLRPV = (function () {
 
 	return { M: M, rankPoints: rankPoints, heroPoints: heroPoints, rankedFix: rankedFix, isPlace: isPlace, deltaOf: deltaOf, history: history,
 		rankHistory: rankHistory, matches: matches, streaks: streaks, row: row, summary: summary, builds: builds,
-		cachedBuilds: cachedBuilds, matchStats: matchStats, timeline: timeline, mateIds: mateIds, partyOf: partyOf, heroStats: heroStats,
+		cachedBuilds: cachedBuilds, matchStats: matchStats, timeline: timeline, mateIds: mateIds, partyOf: partyOf, heroRows: heroRows, matchRows: matchRows, mateRows: mateRows, heroStats: heroStats,
 		stats: stats, deathModel: deathModel, withKda: withKda, sbGames: sbGames, needTeams: needTeams,
 			vanCounts: vanCounts, setNl: setNl, keptFirst: keptFirst, best: best, rankPoints: rankPoints, itemStats: itemStats, mates: mates, mateRanks: mateRanks, mateNames: mateNames,
 			mateHeroes: mateHeroes, sortMatches: sortMatches, fillStats: fillStats, counted: counted,

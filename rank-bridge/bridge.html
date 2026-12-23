@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=708b294fc6"></script><script src="playstyle.js?v=55207912e3"></script><script src="pvdata.js?v=b5909c87e1"></script><script>
+<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=708b294fc6"></script><script src="playstyle.js?v=55207912e3"></script><script src="pvdata.js?v=750686affd"></script><script>
 // Bridge page of the Deadlock rank mod, opened by the game in a hidden HTML panel (the game's HTML panels only open
 // http(s) pages, so it is hosted on GitHub Pages):
 //   bridge.html#job=<profile|ranks|allbadges|party>&p=<title prefix>&q=<request id>
@@ -1210,6 +1210,14 @@ var jobs = {
 		} else if (part === "pm") {
 			// who was in the player's party in one match (part=pm&id=)
 			DLRPV.partyOf(acc, Number(P.get("id")) || 0).then(function (ids) { job.send({ k: "pm", d: ids }, 1); }, fail);
+		} else if (part === "x16") {
+			// the drawers' Vs Others rows (kind=hero&hero=&tier=&un= | match&id=&hero= | mate&mate=&mside=): kind "x16",
+			// {y, r, n} in pvdata.js vrRow's shape (heroRows, matchRows, mateRows)
+			var kind = P.get("kind"), xHero = Number(P.get("hero")) || 0;
+			(kind === "hero" ? DLRPV.heroRows(acc, xHero, P.get("tier"), P.get("un") === "1")
+				: kind === "match" ? DLRPV.matchRows(acc, Number(P.get("id")) || 0, xHero)
+				: DLRPV.mateRows(acc, Number(P.get("mate")) || 0, P.get("mside") === "vs" ? "vs" : "with", sbKept())
+			).then(function (rows) { job.send({ k: "x16", d: rows }, 1); }, fail);
 		} else if (part === "sbput") {
 			// (build 115) scoreboards the game saw (sb: match id -> {p: {acc: [k, d, a, hero, souls, hero dmg, obj dmg,
 			// healing, item names]}, dur, t}): kept in this browser's storage on this computer (nothing is sent anywhere),
