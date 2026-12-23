@@ -1238,9 +1238,11 @@ var jobs = {
 			kdaAdd(kdaAdds);
 			job.send({ k: "done", n: n }, 1);
 		} else if (part === "sbm") {
-			// (redesign: the match drawer's Scoreboard) every player kept of one match (id): map "sbp" {acc: [k, d, a, hero,
-			// souls, hero dmg, obj dmg, healing, item names, team]}, then "done" with n, dur, t, st (n 0: not kept). The other
-			// players' item names stay here (nothing shows them): 12 players then fit one title, more titles else (sendMap)
+			// (redesign: the match drawer's Scoreboard) every player of one match (id): map "sbp" {acc: [k, d, a, hero,
+			// souls, hero dmg, obj dmg, healing, item names, team]}, then "done" with n, dur, t, st. The other players'
+			// item names stay here (nothing shows them): 12 players then fit one title, more titles else (sendMap).
+			// Fewer than 2 kept: deadlock-api's metadata gives the others (hero as its id), kept rows staying, and "done"
+			// has api: 1 (the game doesn't keep those); it has no such match (404): the same with what is kept
 			var sbmId = P.get("id") || "", sbmBoard = /^\d+$/.test(sbmId) ? sbKept()[sbmId] : null, sbmRows = {};
 			Object.keys((sbmBoard && sbmBoard.p) || {}).forEach(function (playerAcc) {
 				var row = sbmBoard.p[playerAcc];
@@ -1248,10 +1250,27 @@ var jobs = {
 				if (playerAcc !== acc && row[8]) row = row.slice(), row[8] = null;
 				sbmRows[playerAcc] = row;
 			});
-			var sbmN = Object.keys(sbmRows).length;
-			if (sbmN) job.sendMap("sbp", sbmRows, 0);
-			job.send({ k: "done", n: sbmN, dur: (sbmBoard && sbmBoard.dur) || 0, t: (sbmBoard && sbmBoard.t) || 0,
-				st: (sbmBoard && sbmBoard.st) || 0 }, 1);
+			var sbmSend = function (api) {
+				var n = Object.keys(sbmRows).length;
+				if (n) job.sendMap("sbp", sbmRows, 0);
+				job.send({ k: "done", n: n, api: api, dur: (sbmBoard && sbmBoard.dur) || 0, t: (sbmBoard && sbmBoard.t) || 0,
+					st: (sbmBoard && sbmBoard.st) || 0 }, 1);
+			};
+			if (Object.keys(sbmRows).length > 1 || !(Number(sbmId) > 0) || !/^\d+$/.test(sbmId)) return sbmSend(0);
+			return DLRPage.get("/v1/matches/metadata?match_ids=" + sbmId +
+				"&include_info=true&include_player_info=true&include_player_stats=true", "pv:/v1/matches/metadata").then(function (list) {
+				(((list || [])[0] || {}).players || []).forEach(function (player) {
+					var playerAcc = String(player.account_id || ""), team = /^(?:Team)?([01])$/.exec(String(player.team));
+					if (!/^[1-9]\d*$/.test(playerAcc) || !team || sbmRows[playerAcc]) return;
+					var end = (player.stats || []).reduce(function (a, b) { return (b.time_stamp_s || 0) >= (a.time_stamp_s || 0) ? b : a; }, {});
+					sbmRows[playerAcc] = [player.kills || 0, player.deaths || 0, player.assists || 0, player.hero_id || 0,
+						player.net_worth || 0, end.player_damage || 0, end.boss_damage || 0, end.player_healing || 0, null, Number(team[1]) + 1];
+				});
+				sbmSend(1);
+			}).catch(function (err) {
+				if (/HTTP 404/.test(String(err))) return sbmSend(1);
+				fail(err);
+			});
 		} else if (part === "hs") {
 			// (1.90) the game's own per-hero numbers the mod read on the profile (dlr_hs: {t, h: {hero: [games, wins, kills,
 			// assists, souls, hero damage, objective damage, healing]}, g / w: the game's Played / wins then, pt: last partial
