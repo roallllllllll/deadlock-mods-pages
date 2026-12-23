@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=708b294fc6"></script><script src="playstyle.js?v=55207912e3"></script><script src="pvdata.js?v=e9c4cf9e37"></script><script>
+<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=708b294fc6"></script><script src="playstyle.js?v=55207912e3"></script><script src="pvdata.js?v=b0bb1bb31e"></script><script>
 // Bridge page of the Deadlock rank mod, opened by the game in a hidden HTML panel (the game's HTML panels only open
 // http(s) pages, so it is hosted on GitHub Pages):
 //   bridge.html#job=<profile|ranks|allbadges|party>&p=<title prefix>&q=<request id>
@@ -1195,6 +1195,13 @@ var jobs = {
 				if (Object.keys(stats).length) job.sendMap("bs", stats, 0);
 				fail(err);
 			});
+		} else if (part === "tl") {
+			// one match over time (part=tl&id=&st=start&dur=length), pvdata.js timeline: its fields as map "tl" (a field a key, so
+			// a long one never outgrows a page title), then done; "e" "not over" / "no readings" when there is nothing to show
+			DLRPV.timeline(acc, Number(P.get("id")) || 0, Number(P.get("st")) || 0, Number(P.get("dur")) || 0).then(function (entry) {
+				job.sendMap("tl", entry, 0);
+				job.send({ k: "done" }, 1);
+			}, fail);
 		} else if (part === "sbput") {
 			// (build 115) scoreboards the game saw (sb: match id -> {p: {acc: [k, d, a, hero, souls, hero dmg, obj dmg,
 			// healing, item names]}, dur, t}): kept in this browser's storage on this computer (nothing is sent anywhere),

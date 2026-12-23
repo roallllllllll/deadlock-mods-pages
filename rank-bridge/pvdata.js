@@ -980,6 +980,106 @@ var DLRPV = (function () {
 		});
 	}
 
+	// ---------- a match over time ----------
+	// For the Matches drawer's Timeline and Per minute tabs, asked only when one of them is opened: one match, one request
+	// (the match id alone goes out), kept in one key: "account:match" -> entry, the newest TL_MAX, about 1 kB each.
+	// Entry (times in seconds on the match clock; a missing field = not in deadlock-api's answer, never 0):
+	//   t [time of each reading]; s, hd, od, hl [souls, hero damage, objective damage, healing so far, at each t];
+	//   l [the player's team's souls minus the other's at each t]; k, x [times of his kills, deaths];
+	//   i [[item id (abilities too), bought, sold or 0]], bought order
+	// or { miss: [when, tries] }: deadlock-api had no readings yet, asked again after STAT_BACKOFF.
+	// Another shape needs another key. The answer (finding 2026-12-22-deadlock-api-match-over-time): readings every 3
+	// minutes to 15:00, then every 5, and one at the end; team is a text here ("Team0" / "Team1").
+	var TL_KEY = "dlr_pv_tl1", TL_MAX = 60, TL_ITEMS = 60;
+	function tlReadings(player) {
+		var last = -1;
+		return (player.stats || []).filter(function (snap) { return snap && snap.time_stamp_s > 0; })
+			.sort(function (a, b) { return a.time_stamp_s - b.time_stamp_s; })
+			.filter(function (snap) { var ok = snap.time_stamp_s > last; last = snap.time_stamp_s; return ok; });
+	}
+	function tlSeries(snaps, field) {
+		var known = snaps.length && snaps.every(function (snap) { return typeof snap[field] === "number"; });
+		return known ? snaps.map(function (snap) { return Math.round(snap[field]); }) : null;
+	}
+	function tlTimes(list) {
+		return list.map(function (death) { return Math.round(death.game_time_s); }).sort(function (a, b) { return a - b; });
+	}
+	function compactTimeline(meta, acc) {
+		var players = (meta && meta.players) || [], me = players.filter(function (player) {
+			return String(player.account_id) === String(acc);
+		})[0];
+		var snaps = me ? tlReadings(me) : [], out = {};
+		if (!snaps.length) return null;
+		out.t = snaps.map(function (snap) { return Math.round(snap.time_stamp_s); });
+		[["s", "net_worth"], ["hd", "player_damage"], ["od", "boss_damage"], ["hl", "player_healing"]].forEach(function (pair) {
+			var series = tlSeries(snaps, pair[1]);
+			if (series) out[pair[0]] = series;
+		});
+		// the lead only when every player's souls and team are known: a missing one would tilt it
+		var sides = [0, 0], all = players.map(function (player) {
+			var own = tlReadings(player), mine = player.team === me.team;
+			sides[mine ? 0 : 1]++;
+			return player.team != null && tlSeries(own, "net_worth") ? { sign: mine ? 1 : -1, snaps: own } : null;
+		});
+		// (a player who left has no later readings: his last souls count on; one with a reading missing before a later one
+		// isn't known at that time)
+		var gap = false, lead = sides[0] === sides[1] && all.every(Boolean) && out.t.map(function (t) {
+			return all.reduce(function (sum, player) {
+				var past = player.snaps.filter(function (snap) { return snap.time_stamp_s <= t + 1; }), last = past[past.length - 1];
+				if (!last || (last.time_stamp_s < t - 1 && past.length < player.snaps.length)) { gap = true; return 0; }
+				return sum + player.sign * Math.round(last.net_worth);
+			}, 0);
+		});
+		if (lead && !gap) out.l = lead;
+		function timed(player) {
+			return Array.isArray(player.death_details) && player.death_details.every(function (death) {
+				return death && typeof death.game_time_s === "number";
+			});
+		}
+		if (timed(me)) out.x = tlTimes(me.death_details);
+		if (typeof me.player_slot === "number" && players.every(timed)) out.k = tlTimes([].concat.apply([], players.map(function (player) {
+			return player === me ? [] : player.death_details.filter(function (death) { return death.killer_player_slot === me.player_slot; });
+		})));
+		var seen = {};
+		out.i = (me.items || []).filter(function (item) { return item && item.item_id && item.game_time_s > 0; })
+			.sort(function (a, b) { return a.game_time_s - b.game_time_s; })
+			.filter(function (item) {
+				// (an ability has a row per point: the first; an item bought again after it was sold is a buy of its own)
+				var before = seen[item.item_id];
+				if (before && !(before.sold_time_s > 0 && before.sold_time_s <= item.game_time_s)) return false;
+				seen[item.item_id] = item;
+				return true;
+			})
+			.map(function (item) { return [item.item_id, Math.round(item.game_time_s), Math.round(item.sold_time_s || 0)]; })
+			.slice(0, TL_ITEMS);
+		return out;
+	}
+	// start (unix s), dur (s): the match as the mod knows it; nothing is asked or given for one that isn't over
+	function timeline(acc, id, start, dur) {
+		if (!(id > 0) || !(start > 0) || !(dur > 0) || (start + dur) * 1000 > Date.now()) return Promise.reject("not over");
+		var key = acc + ":" + id, kept = ((DLRPage.read(TL_KEY) || {}).m || {})[key];
+		if (kept && !kept.miss) return Promise.resolve(kept);
+		if (kept && !statDue({ m: kept.miss }, "m")) return Promise.reject("no readings");
+		function keep(entry) {
+			var all = (DLRPage.read(TL_KEY) || {}).m || {};
+			delete all[key];
+			all[key] = entry;
+			var keys = Object.keys(all);
+			keys.slice(0, Math.max(0, keys.length - TL_MAX)).forEach(function (old) { delete all[old]; });
+			DLRPage.write(TL_KEY, { m: all });
+		}
+		return api("/v1/matches/metadata?match_ids=" + id + "&include_player_items=true&include_player_info=true&include_info=false" +
+			"&include_player_stats=true&include_player_death_details=true").catch(function (err) {
+			// (404: it doesn't know the match (yet), the same as an empty list)
+			return /HTTP 404/.test(String(err)) ? [] : Promise.reject(err);
+		}).then(function (list) {
+			var meta = (list || []).filter(function (one) { return one && Number(one.match_id) === Number(id); })[0];
+			var entry = compactTimeline(meta, acc);
+			keep(entry || { miss: [Date.now(), Math.min(((kept && kept.miss[1]) || 0) + 1, STAT_BACKOFF.length)] });
+			return entry || Promise.reject("no readings");
+		});
+	}
+
 	// ---------- most built items ----------
 	// The items a player buys the most, with his win % with them (hero: one hero's games; 0 all): [[item id, games,
 	// wins]], most games first, ITEM_TOP of them, items in fewer than ITEM_MIN games left out. deadlock-api's item
@@ -2224,7 +2324,7 @@ var DLRPV = (function () {
 
 	return { M: M, rankPoints: rankPoints, heroPoints: heroPoints, rankedFix: rankedFix, isPlace: isPlace, deltaOf: deltaOf, history: history,
 		rankHistory: rankHistory, matches: matches, streaks: streaks, row: row, summary: summary, builds: builds,
-		cachedBuilds: cachedBuilds, matchStats: matchStats, heroStats: heroStats,
+		cachedBuilds: cachedBuilds, matchStats: matchStats, timeline: timeline, heroStats: heroStats,
 		stats: stats, deathModel: deathModel, withKda: withKda, sbGames: sbGames, needTeams: needTeams,
 			vanCounts: vanCounts, setNl: setNl, keptFirst: keptFirst, best: best, rankPoints: rankPoints, itemStats: itemStats, mates: mates, mateRanks: mateRanks, mateNames: mateNames,
 			mateHeroes: mateHeroes, sortMatches: sortMatches, fillStats: fillStats, counted: counted,
