@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=708b294fc6"></script><script src="playstyle.js?v=55207912e3"></script><script src="pvdata.js?v=e9860350d8"></script><script>
+<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=708b294fc6"></script><script src="playstyle.js?v=55207912e3"></script><script src="pvdata.js?v=e9c4cf9e37"></script><script>
 // Bridge page of the Deadlock rank mod, opened by the game in a hidden HTML panel (the game's HTML panels only open
 // http(s) pages, so it is hosted on GitHub Pages):
 //   bridge.html#job=<profile|ranks|allbadges|party>&p=<title prefix>&q=<request id>
@@ -990,7 +990,8 @@ var jobs = {
 	//   part=b&ids=<match ids>           final builds of those matches
 	//   part=items&lang=&ids=<item ids>  the shop's cards of those items
 	//   part=heroes&season=&mode= | part=mates&side=&season= | part=style | part=stats&hero= | part=rh&season= |
-	//   part=ib&hero= | part=vr&tier= | part=rcx&hero= | part=sbput&sb= | part=hs[&put=]
+	//   part=ib&hero= | part=vr&tier= | part=rcx&hero= | part=sbput&sb= | part=sbm&id= |
+	//   part=hs[&put=]
 	// 1.98 rebuild 8 (user 2026-12-14): a tab's ask with kf=1 gets the saved answer first (kfRun)
 	pv: function (job) {
 		if (job.P.get("kf") === "1" && KF_PARTS.test(job.P.get("part") || "")) return kfRun(job);
@@ -1236,6 +1237,21 @@ var jobs = {
 			});
 			kdaAdd(kdaAdds);
 			job.send({ k: "done", n: n }, 1);
+		} else if (part === "sbm") {
+			// (redesign: the match drawer's Scoreboard) every player kept of one match (id): map "sbp" {acc: [k, d, a, hero,
+			// souls, hero dmg, obj dmg, healing, item names, team]}, then "done" with n, dur, t, st (n 0: not kept). The other
+			// players' item names stay here (nothing shows them): 12 players then fit one title, more titles else (sendMap)
+			var sbmId = P.get("id") || "", sbmBoard = /^\d+$/.test(sbmId) ? sbKept()[sbmId] : null, sbmRows = {};
+			Object.keys((sbmBoard && sbmBoard.p) || {}).forEach(function (playerAcc) {
+				var row = sbmBoard.p[playerAcc];
+				if (!Array.isArray(row)) return;
+				if (playerAcc !== acc && row[8]) row = row.slice(), row[8] = null;
+				sbmRows[playerAcc] = row;
+			});
+			var sbmN = Object.keys(sbmRows).length;
+			if (sbmN) job.sendMap("sbp", sbmRows, 0);
+			job.send({ k: "done", n: sbmN, dur: (sbmBoard && sbmBoard.dur) || 0, t: (sbmBoard && sbmBoard.t) || 0,
+				st: (sbmBoard && sbmBoard.st) || 0 }, 1);
 		} else if (part === "hs") {
 			// (1.90) the game's own per-hero numbers the mod read on the profile (dlr_hs: {t, h: {hero: [games, wins, kills,
 			// assists, souls, hero damage, objective damage, healing]}, g / w: the game's Played / wins then, pt: last partial
@@ -1292,7 +1308,7 @@ var jobs = {
 				}), 1);
 				// (Ranked: each hero's rank points won / lost go first, kind "rp": { hero: [points, games] })
 				return DLRPV.history(acc, false).then(function (hist) {
-					return DLRPV.rankPoints(hist.d, P.get("season") || "all");
+					return DLRPV.heroPoints(hist.d, P.get("season") || "all");
 				}, function () { return null; }).then(function (points) {
 					if (points) job.send({ k: "rp", d: points }, 0);
 					job.sendList("heroes", rows.map(function (row) { return row.slice(0, 10); }), 1);

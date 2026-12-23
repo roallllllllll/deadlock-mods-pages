@@ -871,9 +871,8 @@ var DLRPV = (function () {
 
 	// rank points won / lost per hero in ranked matches (season: "all", "cur" or a season number): { hero: [points,
 	// ranked games with points known] }
-	// (unused: the later rankPoints(acc, list) declaration below replaces this one, function declarations hoist and the
-	// last one wins; DLRPV.rankPoints is that one)
-	function rankPoints(list, season) {
+	// (its own name: as a second "rankPoints" the later declaration below, the rank line's, replaced it)
+	function heroPoints(list, season) {
 		var range = seasonRange(season), out = {};
 		list.forEach(function (m) {
 			if (m[M.mode] !== 4 || m[M.nat] || typeof m[M.delta] !== "number") return;
@@ -2223,7 +2222,7 @@ var DLRPV = (function () {
 		});
 	}
 
-	return { M: M, rankPoints: rankPoints, rankedFix: rankedFix, isPlace: isPlace, deltaOf: deltaOf, history: history,
+	return { M: M, rankPoints: rankPoints, heroPoints: heroPoints, rankedFix: rankedFix, isPlace: isPlace, deltaOf: deltaOf, history: history,
 		rankHistory: rankHistory, matches: matches, streaks: streaks, row: row, summary: summary, builds: builds,
 		cachedBuilds: cachedBuilds, matchStats: matchStats, heroStats: heroStats,
 		stats: stats, deathModel: deathModel, withKda: withKda, sbGames: sbGames, needTeams: needTeams,
