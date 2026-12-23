@@ -482,6 +482,11 @@ var DLRPV = (function () {
 		return Object.keys(byDay).map(function (day) { return byDay[day]; });
 	}
 
+	// the Mode filter of Matches and Teammates: "" all, "ranked", "unranked", "other"
+	function modeOk(m, mode) {
+		var normal = m[M.mode] === 1 && m[M.gmode] === 1;
+		return mode === "ranked" ? m[M.mode] === 4 : mode === "unranked" ? normal : mode === "other" ? m[M.mode] !== 4 && !normal : true;
+	}
 	function matches(list, filter) {
 		var day = filter.day ? dayRange(filter.day) : null;
 		return list.filter(function (m) {
@@ -495,9 +500,8 @@ var DLRPV = (function () {
 			// (1.87, user 2026-12-10: "Vanilla only (All modes)" lists the Not Scored rows Played counts (played(); 1.88 every
 			// mode but the 2 min ones, 1.87 Street Brawl only; the line's not loaded count, vanCounts, counts the same))
 			if (filter.van === 1 && m[M.ns] && !played(m)) return false;
-			if (filter.mode === "ranked" && m[M.mode] !== 4) return false;
-			if (filter.mode === "unranked" && !(m[M.mode] === 1 && m[M.gmode] === 1)) return false;
-			if (filter.mode === "other" && (m[M.mode] === 4 || (m[M.mode] === 1 && m[M.gmode] === 1))) return false;
+			if (filter.ids && !filter.ids[m[M.id]]) return false;
+			if (!modeOk(m, filter.mode)) return false;
 			if (filter.res === "w" && !m[M.win]) return false;
 			if (filter.res === "l" && (m[M.win] || m[M.ns])) return false;
 			if (filter.season && DLRPage.seasonAt(m[M.t]).n !== filter.season) return false;
@@ -1737,7 +1741,8 @@ var DLRPV = (function () {
 				if (out[row[0]]) { row[6] = out[row[0]][0]; row[7] = out[row[0]][1]; }
 			});
 			delete data.rp;
-			var key = matesKey(acc, side, season, sb), kept = DLRPage.read(key);
+			// (data.f: a Mode's answer, never written over the unfiltered kept copy)
+			var key = matesKey(acc, side, season, sb), kept = !data.f && DLRPage.read(key);
 			if (kept) try { localStorage.setItem(key, JSON.stringify({ d: data, at: kept.at })); } catch (x) { }
 			return out;
 		});
@@ -1766,7 +1771,7 @@ var DLRPV = (function () {
 			(data.r || []).forEach(function (row) { inRows[row[0]] = 1; });
 			if (data.e) Object.keys(friends).forEach(function (id) { if (!inRows[id] && profiles[id]) leftOut = 1; });
 			data.miss = (data.r || []).some(function (row) { return !(profiles[row[0]] && profiles[row[0]].n); }) ? 1 : 0;
-			var key = matesKey(acc, side, season, sb), kept = DLRPage.read(key);
+			var key = matesKey(acc, side, season, sb), kept = !data.f && DLRPage.read(key);
 			if (kept) try {
 				localStorage.setItem(key, JSON.stringify({ d: data, at: leftOut ? 0 : data.miss ? kept.at : Math.max(kept.at, Date.now() - 5 * MIN) }));
 			} catch (x) { }
@@ -1796,7 +1801,9 @@ var DLRPV = (function () {
 		return friends;
 	}
 	function keptFriends(acc) { return (DLRPage.read(FRIENDS_KEY + acc, 365 * DAYMS) || {}).m || {}; }
-	function mates(acc, side, season, sb) {
+	// mode: a Mode's numbers are worked out each time from the kept lists (not kept themselves)
+	function mates(acc, side, season, sb, mode) {
+		if (mode) return loadMates(acc, side, season, sb, mode);
 		var key = matesKey(acc, side, season, sb);
 		var kf = kfState;
 		return cached(key, 15 * MIN, function () { return loadMates(acc, side, season, sb); }).then(function (data) {
@@ -1810,7 +1817,35 @@ var DLRPV = (function () {
 	}
 
 	var SP_EMPTY = "dlr_pv_spe_", SP_EMPTY_MS = 3 * DAYMS;
-	function loadMates(acc, side, season, sb) {
+	// the matches with one player: {match id: 1}; "with" = on this player's team (deadlock-api's party list, the same team
+	// list when that one is empty, as Teammates), plus kept scoreboards of game-only matches
+	function mateIds(acc, mate, side, sb) {
+		var base = "/v1/players/" + acc + (side === "with" ? "/mate-stats?" : "/enemy-stats?") + "min_matches_played=1";
+		var find = function (list) {
+			return (list || []).filter(function (row) { return Number(side === "with" ? row.mate_id : row.enemy_id) === mate; })[0];
+		};
+		var ask = side === "with" ? api(base + "&same_party=true").then(function (list) { return find(list) || api(base).then(find); }) : api(base).then(find);
+		return Promise.all([ask, history(acc, false)]).then(function (both) {
+			var ids = {};
+			((both[0] && both[0].matches) || []).forEach(function (id) { ids[id] = 1; });
+			sbGames(acc, both[1].d, sb).forEach(function (entry) {
+				if (entry[side === "with" ? 1 : 2].indexOf(mate) >= 0) ids[entry[0][M.id]] = 1;
+			});
+			return ids;
+		});
+	}
+	// who was in this player's party in match id: account ids ([] = none, or deadlock-api has no party flag for them)
+	function partyOf(acc, id) {
+		return cached("dlr_pv_pm1_" + acc, 30 * MIN, function () {
+			return api("/v1/players/" + acc + "/mate-stats?same_party=true&min_matches_played=1").then(function (list) {
+				var out = {};
+				(list || []).forEach(function (row) { (row.matches || []).slice(-200).forEach(function (match) { (out[match] = out[match] || []).push(row.mate_id); }); });
+				return out;
+			});
+		}).then(function (byMatch) { return byMatch[id] || []; });
+	}
+
+	function loadMates(acc, side, season, sb, mode) {
 		var query = rangeQuery(seasonRange(season)) + "&min_matches_played=2";
 		// deadlock-api's party flag is missing for some accounts' matches (same_party=true answers [] for them, while the
 		// same query for a friend lists them): then the plain same-team list is used, and only the Steam friends of this
@@ -1856,6 +1891,9 @@ var DLRPV = (function () {
 			if (sbx.length) mh = mh.concat(sbx.map(function (entry) { return entry[0]; })).sort(function (a, b) {
 				return b[M.t] - a[M.t];
 			});
+			// (rank points are worked out from the whole history, whatever the Mode)
+			var full = mh;
+			if (mode) mh = mh.filter(function (m) { return modeOk(m, mode); });
 			mh.forEach(function (m) { startOf[m[M.id]] = m[M.t]; byId[m[M.id]] = m; });
 			// (my overall win % over the same time range, for the "with / against them" difference)
 			var range = seasonRange(season), all = [0, 0, 0, 0, 0];
@@ -1920,10 +1958,16 @@ var DLRPV = (function () {
 						return entry[0][M.id];
 					}))];
 				});
+				// (a Mode: each mate's games are the listed ones of that mode)
+				if (mode) list = list.map(function (row) {
+					var ids = row[3].filter(function (id) { return byId[id]; }), wins = 0;
+					ids.forEach(function (id) { wins += byId[id][M.win] ? 1 : 0; });
+					return [row[0], ids.length, wins, ids];
+				}).filter(function (row) { return row[1]; }).sort(function (a, b) { return b[1] - a[1]; });
 				// (build 149: ranked points together: the rank line's points (deadlock-api's, kept, or the season's rules),
 				// placements left out)
 				var rankFixed = null, rankAsk = [];
-				try { rankFixed = side === "with" ? rankedFix(acc, mh) : null; } catch (z) { rankFixed = null; }
+				try { rankFixed = side === "with" ? rankedFix(acc, full) : null; } catch (z) { rankFixed = null; }
 				var rows = list.map(function (row) {
 					var lastTogether = 0;
 					row[3].forEach(function (id) { if (startOf[id] > lastTogether) lastTogether = startOf[id]; });
@@ -1951,7 +1995,7 @@ var DLRPV = (function () {
 						friends[row[0]] ? 1 : 0, badge ? badge[0] : -1, badge ? badge[1] : 0, kills, deaths, assists,
 						mine.length, top, last5, diff, null, kdaGames, rankPts];
 				});
-				var out = { r: rows, e: est, vn: vn, rp: rankAsk.length ? rankAsk : undefined, nl: namesLate || undefined,
+				var out = { r: rows, f: mode || undefined, e: est, vn: vn, rp: rankAsk.length ? rankAsk : undefined, nl: namesLate || undefined,
 					miss: list.some(function (row) { return !(profiles[row[0]] && profiles[row[0]].n); }) ? 1 : 0 };
 				if (side === "with") {
 					var seasonSpan = seasonRange(season), party = {};
@@ -2324,7 +2368,7 @@ var DLRPV = (function () {
 
 	return { M: M, rankPoints: rankPoints, heroPoints: heroPoints, rankedFix: rankedFix, isPlace: isPlace, deltaOf: deltaOf, history: history,
 		rankHistory: rankHistory, matches: matches, streaks: streaks, row: row, summary: summary, builds: builds,
-		cachedBuilds: cachedBuilds, matchStats: matchStats, timeline: timeline, heroStats: heroStats,
+		cachedBuilds: cachedBuilds, matchStats: matchStats, timeline: timeline, mateIds: mateIds, partyOf: partyOf, heroStats: heroStats,
 		stats: stats, deathModel: deathModel, withKda: withKda, sbGames: sbGames, needTeams: needTeams,
 			vanCounts: vanCounts, setNl: setNl, keptFirst: keptFirst, best: best, rankPoints: rankPoints, itemStats: itemStats, mates: mates, mateRanks: mateRanks, mateNames: mateNames,
 			mateHeroes: mateHeroes, sortMatches: sortMatches, fillStats: fillStats, counted: counted,

@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=708b294fc6"></script><script src="playstyle.js?v=55207912e3"></script><script src="pvdata.js?v=b0bb1bb31e"></script><script>
+<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=708b294fc6"></script><script src="playstyle.js?v=55207912e3"></script><script src="pvdata.js?v=b5909c87e1"></script><script>
 // Bridge page of the Deadlock rank mod, opened by the game in a hidden HTML panel (the game's HTML panels only open
 // http(s) pages, so it is hosted on GitHub Pages):
 //   bridge.html#job=<profile|ranks|allbadges|party>&p=<title prefix>&q=<request id>
@@ -1069,7 +1069,12 @@ var jobs = {
 			// both in this one job, deadlock-api's first (sum st 1 + rows), then with the game's matches merged in (st 2):
 			// no second page load for the game's matches)
 			var noNat = P.get("nonat") === "1", two = P.get("two") === "1";
-			DLRPV.history(acc, P.get("wait") === "1").catch(function (err) {
+			// (mate=<account>&mside=with|vs: only the matches with that player)
+			var mateId = Number(P.get("mate")) || 0;
+			(mateId ? DLRPV.mateIds(acc, mateId, P.get("mside") === "vs" ? "vs" : "with", sbKept()) : Promise.resolve(null)).then(function (ids) {
+				if (ids) filter.ids = ids;
+				return DLRPV.history(acc, P.get("wait") === "1");
+			}).catch(function (err) {
 				if (!noNat && DLRPV.natives(acc).length) return { d: [], stale: false, failed: true, natOnly: true };
 				throw err;
 			}).then(function (h0) {
@@ -1094,7 +1099,7 @@ var jobs = {
 					if (/^(hdmg|odmg|heal)$/.test(filter.sort)) DLRPV.fillStats(acc, sel);
 					// (the calendar's days: the matches of the same filters on any day)
 					var days = DLRPV.dayCounts(filter.day ? DLRPV.matches(rowsKda,
-						{ hero: filter.hero, mode: filter.mode, res: filter.res, season: filter.season, van: filter.van }) : sel);
+						{ hero: filter.hero, mode: filter.mode, res: filter.res, season: filter.season, van: filter.van, ids: filter.ids }) : sel);
 					// (the calendar's days go after it in messages of their own: with them in it, a long history made it
 					// longer than a page title carries, and the game never saw it)
 					var sumMsg = { k: "sum", d: DLRPV.summary(counted, saved && saved.g, filter), stale: h0.stale ? 1 : 0,
@@ -1202,6 +1207,9 @@ var jobs = {
 				job.sendMap("tl", entry, 0);
 				job.send({ k: "done" }, 1);
 			}, fail);
+		} else if (part === "pm") {
+			// who was in the player's party in one match (part=pm&id=)
+			DLRPV.partyOf(acc, Number(P.get("id")) || 0).then(function (ids) { job.send({ k: "pm", d: ids }, 1); }, fail);
 		} else if (part === "sbput") {
 			// (build 115) scoreboards the game saw (sb: match id -> {p: {acc: [k, d, a, hero, souls, hero dmg, obj dmg,
 			// healing, item names]}, dur, t}): kept in this browser's storage on this computer (nothing is sent anywhere),
@@ -1348,7 +1356,7 @@ var jobs = {
 			(vanM ? DLRPV.history(acc).then(function (hist) {
 				return teamFillFor(acc, hist.d, 6000);
 			}, function () { return null; }) : Promise.resolve(null)).then(function () {
-				return DLRPV.mates(acc, sideM, seasonM, sbM = vanM ? sbKept() : null);
+				return DLRPV.mates(acc, sideM, seasonM, sbM = vanM ? sbKept() : null, P.get("mode") || "");
 			}).then(function (mates) {
 				job.send({ k: "msum", s: mates.s || null, b: mates.b || null, vn: mates.vn || null }, 0);
 				// (1.98 rebuild 4: mates whose rank needs a match-history ask (rankFix) go out as -1 first; kind "dr" lets
