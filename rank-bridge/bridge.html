@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=708b294fc6"></script><script src="playstyle.js?v=55207912e3"></script><script src="pvdata.js?v=06764fd4eb"></script><script>
+<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=708b294fc6"></script><script src="playstyle.js?v=55207912e3"></script><script src="pvdata.js?v=fbd88dbe98"></script><script>
 // Bridge page of the Deadlock rank mod, opened by the game in a hidden HTML panel (the game's HTML panels only open
 // http(s) pages, so it is hosted on GitHub Pages):
 //   bridge.html#job=<profile|ranks|allbadges|party>&p=<title prefix>&q=<request id>
@@ -1420,9 +1420,12 @@ var jobs = {
 				}, function () { job.send({ k: "done" }, 1); });
 			}, fail);
 		} else if (part === "rcx") {
-			// the records from match details (part=rcx&hero=): kind "rcx", pvdata.js detailRecords
-			DLRPV.detailRecords(acc, Number(P.get("hero")) || 0).then(function (records) {
-				job.send({ k: "rcx", d: records }, 1);
+			// the records from match details (part=rcx&hero=): kind "rcx", pvdata.js detailRecords. all=1: every hero's
+			// as map "rcxa" {hero id, 0 all: rows} (hero= stays for builds before 1.99 rebuild 22)
+			var recAll = P.get("all") === "1";
+			DLRPV.detailRecords(acc, Number(P.get("hero")) || 0, recAll).then(function (records) {
+				if (recAll) job.sendMap("rcxa", records, 1);
+				else job.send({ k: "rcx", d: records }, 1);
 			}, fail);
 		} else if (part === "stats") {
 			// (first the win % by mode and the 5 best games, from the match history (with the game's own matches): kind

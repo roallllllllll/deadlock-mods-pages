@@ -854,6 +854,7 @@ var DLRPV = (function () {
 	// it answered late or 504, and that endpoint is being removed.)
 	// Resolves [[key, value, match id, hero, start, win]] for dmg, obj and heal (filter: one hero's; 0 all), with a 7th
 	// element 1 when deadlock-api didn't answer and these are the kept ones; rejects when it didn't and nothing is kept.
+	// all: { "0": those rows over all heroes, hero id: that hero's } instead (the game then needs one ask a profile).
 	var REC_PAGE = 2000, REC_PAGES = 10, REC_KEEP = 10 * MIN, REC_FULL = 7 * 24 * HOUR, REC_OVERLAP = 3 * 24 * 3600;
 	var REC_KINDS = [["dmg", "max_player_damage"], ["obj", "max_boss_damage"], ["heal", "max_player_healing"]];
 	function recordRows(store, hero, stale) {
@@ -865,6 +866,14 @@ var DLRPV = (function () {
 				if (best && (!hero || Number(id) === hero) && (!top || best[0] > top[0])) { top = best; on = Number(id); }
 			});
 			if (top) out.push([key, top[0], top[1], on, top[2], top[3]].concat(stale ? [1] : []));
+		});
+		return out;
+	}
+	function recordAll(store, stale) {
+		var out = { 0: recordRows(store, 0, stale) };
+		Object.keys(store.h).forEach(function (id) {
+			var rows = recordRows(store, Number(id), stale);
+			if (rows.length) out[id] = rows;
 		});
 		return out;
 	}
@@ -886,16 +895,17 @@ var DLRPV = (function () {
 		});
 		return low;
 	}
-	function detailRecords(acc, hero) {
+	function detailRecords(acc, hero, all_) {
 		acc = String(acc);
 		hero = Math.max(0, Math.floor(Number(hero) || 0));
 		if (!/^\d+$/.test(acc)) return Promise.reject("account");
 		var key = "dlr_pv_rec_" + acc;
 		var store = DLRPage.read(key, 3650 * 24 * HOUR) || { h: {}, full: 0, cur: 0, seen: 0 };
 		var now = Date.now(), kept = recordRows(store, hero);
-		if (store.seen && now - store.seen < REC_KEEP) return Promise.resolve(kept);
+		function answer(stale) { return all_ ? recordAll(store, stale) : recordRows(store, hero, stale); }
+		if (store.seen && now - store.seen < REC_KEEP) return Promise.resolve(answer());
 		// (saved answer first, as cached() does)
-		if (kfState && kept.length) { kfState.stale++; return Promise.resolve(kept); }
+		if (kfState && kept.length) { kfState.stale++; return Promise.resolve(answer()); }
 		var all = !store.full || now - store.full > REC_FULL;
 		var base = "/v1/matches/metadata?account_ids=" + acc + "&only_filtered_players=true&include_info=true" +
 			"&game_mode=normal&match_mode=unranked,ranked&order_by=match_id&order_direction=desc" +
@@ -913,12 +923,11 @@ var DLRPV = (function () {
 				// (kept after every page: a read cut short goes on from here next time)
 				DLRPage.write(key, store);
 				if (more && left > 1) return page(low, left - 1);
-				return recordRows(store, hero);
+				return answer();
 			});
 		}
 		return page(all ? store.cur : 0, REC_PAGES).catch(function (err) {
-			var rows = recordRows(store, hero, 1);
-			return rows.length ? rows : Promise.reject(err);
+			return recordRows(store, hero, 1).length ? answer(1) : Promise.reject(err);
 		});
 	}
 
