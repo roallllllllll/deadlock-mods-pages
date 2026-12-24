@@ -797,8 +797,8 @@ var DLRPV = (function () {
 	// without its id), hero, start, win]. Kills / assists / deaths / last hits only from matches with them known (not the
 	// game's own ones, unless the mod saw their scoreboard: M.nat 2); souls, length and streaks from every match. Keys:
 	// k most kills, a most assists, nw most souls, spm most souls a minute (15+
-	// min), lh most last hits, dur longest match, fw fastest win (12+ min, nobody left), rp most rank points in one
-	// match, ws / ls longest win / loss streak (value: games; match id, hero, start: its last game; win: start of its
+	// min), lh most last hits, dur longest match, fw fastest win (12+ min, nobody left),
+	// ws / ls longest win / loss streak (value: games; match id, hero, start: its last game; win: start of its
 	// first game).
 	function records(list, filter) {
 		var hero = filter && filter.hero, best = {}, sel = list.filter(function (m) {
@@ -822,7 +822,6 @@ var DLRPV = (function () {
 			if (mins >= 15 && m[M.nw]) put("spm", Math.round(m[M.nw] / mins), m, more);
 			put("dur", m[M.dur], m, more);
 			if (m[M.win] && mins >= 12 && !m[M.left]) put("fw", m[M.dur], m, function (value, old) { return value < old; });
-			if (m[M.mode] === 4 && !m[M.nat] && typeof m[M.delta] === "number" && m[M.delta] > 0) put("rp", m[M.delta], m, more);
 		});
 		// streaks, oldest first
 		var cur = null, winStreak = null, lossStreak = null;
@@ -846,24 +845,29 @@ var DLRPV = (function () {
 		return out;
 	}
 
-	// Records the match history can't give (healing and objective damage come with a match's details only): one
+	// Records the match history can't give (damage and healing come with a match's details only): one
 	// deadlock-api SQL query over all of the player's normal games with details (DuckDB syntax; ~20 s; the SQL endpoint
 	// allows 2 requests a minute per IP, so its own cooldown family "sql", and kept RCX_KEEP). [[key, value, match id,
-	// hero, start, win]] for heal (most healing) and obj (most objective damage); [] when there is none.
+	// hero, start, win]] for dmg (most hero damage), obj (most objective damage) and heal (most healing); [] when there
+	// is none.
 	var RCX_KEEP = 24 * HOUR;
 	function recordsSql(acc, hero) {
 		acc = String(acc);
 		hero = Math.max(0, Math.floor(Number(hero) || 0));
 		if (!/^\d+$/.test(acc)) return Promise.reject("account");
-		return cached("dlr_pv_rcx_" + acc + "_" + hero, RCX_KEEP, function () {
+		return cached("dlr_pv_rcx2_" + acc + "_" + hero, RCX_KEEP, function () {
 			var sql = "SELECT arg_max(match_id, h) AS hm, max(h) AS hv, arg_max(hero_id, h) AS hh, arg_max(epoch(start_time), h) AS ht, " +
 				"arg_max(won, h) AS hw, arg_max(match_id, o) AS om, max(o) AS ov, arg_max(hero_id, o) AS oh, " +
-				"arg_max(epoch(start_time), o) AS ot, arg_max(won, o) AS ow FROM (SELECT match_id, hero_id, start_time, won, " +
+				"arg_max(epoch(start_time), o) AS ot, arg_max(won, o) AS ow, " +
+				"arg_max(match_id, d) AS dm, max(d) AS dv, arg_max(hero_id, d) AS dh, arg_max(epoch(start_time), d) AS dt, " +
+				"arg_max(won, d) AS dw FROM (SELECT match_id, hero_id, start_time, won, \"stats.player_damage\"[-1] AS d, " +
 				"\"stats.player_healing\"[-1] AS h, \"stats.boss_damage\"[-1] AS o FROM match_player WHERE account_id = " + acc +
 				" AND game_mode = 'Normal' AND match_mode IN ('Unranked', 'Ranked', 'NewPlayerPlacement')" +
 					(hero ? " AND hero_id = " + hero : "") + ")";
 			return DLRPage.get("/v1/sql?query=" + encodeURIComponent(sql), "sql").then(function (rows) {
 				var top = (rows || [])[0] || {}, out = [];
+				if (top.dv > 0) out.push(["dmg", Math.round(top.dv), top.dm || 0, top.dh || 0,
+					Math.round(top.dt || 0), top.dw ? 1 : 0]);
 				if (top.hv > 0) out.push(["heal", Math.round(top.hv), top.hm || 0, top.hh || 0,
 					Math.round(top.ht || 0), top.hw ? 1 : 0]);
 				if (top.ov > 0) out.push(["obj", Math.round(top.ov), top.om || 0, top.oh || 0,

@@ -5,7 +5,7 @@ svg { display: block; }
 </style>
 <body>
 <script src="shared.js?v=708b294fc6"></script>
-<script src="pvdata.js?v=d4a64938cc"></script>
+<script src="pvdata.js?v=1364590453"></script>
 <script>
 // Rank chart: one ranked season, one point per match, the line following the rank points (not only the badges).
 // 1.95 rebuild 5: own code, themed. Job in the hash (shared.js params):
@@ -120,7 +120,7 @@ function palette(P) {
 		grid: ta ? shown(ta) : "#ffffff",
 		text: tt ? shown(tt) : "#c4c9d0",
 		// band stripe, tier line, subrank line, axis
-		op: ta ? [0.07, 0.3, 0.18, 0.45] : [0.04, 0.14, 0.09, 0.22]
+		op: ta ? [0.1, 0.4, 0.26, 0.6] : [0.06, 0.2, 0.13, 0.32]
 	};
 }
 
@@ -164,7 +164,7 @@ function draw(series, now, w, pal, wide, nodots) {
 	out.push('<svg xmlns="http://www.w3.org/2000/svg" width="' + pw + '" height="' + ph + '" viewBox="0 0 ' + W + " " + H +
 		'" preserveAspectRatio="none" font-family="Radiance, Segoe UI, sans-serif">');
 	out.push('<defs><linearGradient id="fade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="' + pal.line +
-		'" stop-opacity="0.25"/><stop offset="1" stop-color="' + pal.line + '" stop-opacity="0"/></linearGradient></defs>');
+		'" stop-opacity="0.35"/><stop offset="1" stop-color="' + pal.line + '" stop-opacity="0"/></linearGradient></defs>');
 	function hline(y, op, dash) {
 		var a = { x1: L, x2: L + pw2, y1: r2(y), y2: r2(y), stroke: pal.grid, "stroke-opacity": op };
 		if (dash) a["stroke-dasharray"] = "3 5";
@@ -184,7 +184,7 @@ function draw(series, now, w, pal, wide, nodots) {
 		for (var s = 1; s <= 6; s++) {
 			var v = (t - 1) * 6 + s;
 			if (s < 6) hline(Y(v), pal.op[2], true);
-			if (numerals) out.push(svgEl("text", { x: L - 8, y: r2(Y(v - 0.5) + 3.5), fill: pal.text, "fill-opacity": 0.6, "font-size": 10, "font-weight": 700, "text-anchor": "end" }, DLRPage.ROMAN[s]));
+			if (numerals) out.push(svgEl("text", { x: L - 8, y: r2(Y(v - 0.5) + 3.5), fill: pal.text, "fill-opacity": 0.75, "font-size": 10, "font-weight": 700, "text-anchor": "end" }, DLRPage.ROMAN[s]));
 		}
 	}
 	hline(base, pal.op[3]);
