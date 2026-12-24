@@ -1282,9 +1282,9 @@ var DLRPV = (function () {
 	// has no such match of his) }; vsRankHeroes -> [[hero, your games, wins, k, d, a, souls, hero damage, their games,
 	// wins, k, d, a, souls, hero damage]] (k .. hero damage a game; your VR_HEROES most played heroes in that time) as
 	// rows, and rank: { hero: [their games, wins, k, d, a, souls, hero damage] } for every hero
-	var VR_DAYS = 60, VR_MIN = 10, VR_KEEP = 12 * HOUR, VR_HEROES = 6;
-	function vrSince() {
-		return Math.floor(Date.now() / DAYMS) * 86400 - VR_DAYS * 86400;
+	var VR_DAYS = 60, VR_MIN = 10, VR_KEEP = 12 * HOUR, VR_HEROES = 6, XH_KEEP = 3 * DAYMS, XH_DAYS = 30;
+	function vrSince(days) {
+		return Math.floor(Date.now() / DAYMS) * 86400 - (days || VR_DAYS) * 86400;
 	}
 	function vrBadges(tier) {
 		return tier > 0 ? "&min_average_badge=" + (tier * 10 + 1) + "&max_average_badge=" + (tier * 10 + 6) : "";
@@ -1921,10 +1921,18 @@ var DLRPV = (function () {
 		tier = vsAll ? 0 : Math.max(0, Math.min(11, Math.floor(Number(tier) || 0)));
 		var mine = "&account_ids=" + acc + "&hero_ids=" + hero, since = "&min_unix_timestamp=" + vrSince();
 		var y = cached("dlr_pv_xhy_" + acc + "_" + hero, 30 * MIN, function () {
+			// (the list's kept hero stats already tell when the recent ones are too few: one ask, not two)
+			var kept = DLRPage.read("dlr_pv_vrhy_" + acc + "_0", 30 * MIN), all = DLRPage.read("dlr_pv_vry_" + acc, 30 * MIN);
+			var few = !!(all && all.d && all.d[1]) || !!(kept && kept.d && !(kept.d || []).some(function (row) {
+				return row.hero_id === hero && row.matches_played >= VR_MIN;
+			}));
+			if (few) return gameStats(mine);
 			return gameStats(mine + since).then(function (row) { return row && row[0] >= VR_MIN ? row : gameStats(mine); });
 		});
-		var r = cached("dlr_pv_xhr_" + hero + "_" + (vsAll ? "u" : tier), VR_KEEP, function () {
-			return gameStats("&hero_ids=" + hero + since + vrMode(tier, vsAll));
+		// (each hero's own slow query, so XH_DAYS only, about twice as fast as VR_DAYS with near the same averages (user
+		// 2026-12-23), and kept XH_KEEP, longer than the other rank sides)
+		var r = cached("dlr_pv_xhr30_" + hero + "_" + (vsAll ? "u" : tier), XH_KEEP, function () {
+			return gameStats("&hero_ids=" + hero + "&min_unix_timestamp=" + vrSince(XH_DAYS) + vrMode(tier, vsAll));
 		});
 		return Promise.all([y, r]).then(function (both) { return { y: both[0], r: both[1] }; });
 	}
