@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=708b294fc6"></script><script src="playstyle.js?v=55207912e3"></script><script src="pvdata.js?v=1364590453"></script><script>
+<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=708b294fc6"></script><script src="playstyle.js?v=55207912e3"></script><script src="pvdata.js?v=06764fd4eb"></script><script>
 // Bridge page of the Deadlock rank mod, opened by the game in a hidden HTML panel (the game's HTML panels only open
 // http(s) pages, so it is hosted on GitHub Pages):
 //   bridge.html#job=<profile|ranks|allbadges|party>&p=<title prefix>&q=<request id>
@@ -1420,8 +1420,8 @@ var jobs = {
 				}, function () { job.send({ k: "done" }, 1); });
 			}, fail);
 		} else if (part === "rcx") {
-			// the records from match details (part=rcx&hero=): kind "rcx", pvdata.js recordsSql
-			DLRPV.recordsSql(acc, Number(P.get("hero")) || 0).then(function (records) {
+			// the records from match details (part=rcx&hero=): kind "rcx", pvdata.js detailRecords
+			DLRPV.detailRecords(acc, Number(P.get("hero")) || 0).then(function (records) {
 				job.send({ k: "rcx", d: records }, 1);
 			}, fail);
 		} else if (part === "stats") {

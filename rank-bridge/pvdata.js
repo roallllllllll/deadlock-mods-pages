@@ -845,35 +845,80 @@ var DLRPV = (function () {
 		return out;
 	}
 
-	// Records the match history can't give (damage and healing come with a match's details only): one
-	// deadlock-api SQL query over all of the player's normal games with details (DuckDB syntax; ~20 s; the SQL endpoint
-	// allows 2 requests a minute per IP, so its own cooldown family "sql", and kept RCX_KEEP). [[key, value, match id,
-	// hero, start, win]] for dmg (most hero damage), obj (most objective damage) and heal (most healing); [] when there
-	// is none.
-	var RCX_KEEP = 24 * HOUR;
-	function recordsSql(acc, hero) {
+	// Records the match history can't give (hero damage, objective damage, healing): every match of the account from
+	// deadlock-api's /v1/matches/metadata, three columns of the player's own row only (~1.5 KB of columns a match less than
+	// the full stats; ~2 s for 750 matches), REC_PAGE a request (10000 at once is a 504 on big accounts). The best per hero
+	// is kept for good in "dlr_pv_rec_<acc>" ({ h: { hero: { dmg | obj | heal: [value, match id, start, won] } },
+	// full: when the last read of all matches ended, cur: where an unfinished one goes on, seen: the last whole answer }),
+	// so a later read asks only for the newer matches, and a failed one still shows what is kept. (Was one /v1/sql query:
+	// it answered late or 504, and that endpoint is being removed.)
+	// Resolves [[key, value, match id, hero, start, win]] for dmg, obj and heal (filter: one hero's; 0 all), with a 7th
+	// element 1 when deadlock-api didn't answer and these are the kept ones; rejects when it didn't and nothing is kept.
+	var REC_PAGE = 2000, REC_PAGES = 10, REC_KEEP = 10 * MIN, REC_FULL = 7 * 24 * HOUR, REC_OVERLAP = 3 * 24 * 3600;
+	var REC_KINDS = [["dmg", "max_player_damage"], ["obj", "max_boss_damage"], ["heal", "max_player_healing"]];
+	function recordRows(store, hero, stale) {
+		var out = [];
+		REC_KINDS.forEach(function (kind) {
+			var key = kind[0], top = null, on = 0;
+			Object.keys(store.h).forEach(function (id) {
+				var best = store.h[id][key];
+				if (best && (!hero || Number(id) === hero) && (!top || best[0] > top[0])) { top = best; on = Number(id); }
+			});
+			if (top) out.push([key, top[0], top[1], on, top[2], top[3]].concat(stale ? [1] : []));
+		});
+		return out;
+	}
+	// one page of matches into the kept bests (never lowered); returns the lowest match id of the page
+	function recordsMerge(store, list) {
+		var low = 0;
+		list.forEach(function (match) {
+			var player = (match.players || [])[0];
+			if (!player || !match.match_id) return;
+			if (!low || match.match_id < low) low = match.match_id;
+			var at = match.start_time;
+			if (typeof at === "string") at = Math.round(Date.parse(at.replace(" ", "T") + "Z") / 1000);
+			var hero = store.h[player.hero_id] || (store.h[player.hero_id] = {});
+			REC_KINDS.forEach(function (kind) {
+				var value = Number(player[kind[1]]) || 0;
+				if (value > 0 && (!hero[kind[0]] || value > hero[kind[0]][0]))
+					hero[kind[0]] = [value, match.match_id, at || 0, player.team === match.winning_team ? 1 : 0];
+			});
+		});
+		return low;
+	}
+	function detailRecords(acc, hero) {
 		acc = String(acc);
 		hero = Math.max(0, Math.floor(Number(hero) || 0));
 		if (!/^\d+$/.test(acc)) return Promise.reject("account");
-		return cached("dlr_pv_rcx2_" + acc + "_" + hero, RCX_KEEP, function () {
-			var sql = "SELECT arg_max(match_id, h) AS hm, max(h) AS hv, arg_max(hero_id, h) AS hh, arg_max(epoch(start_time), h) AS ht, " +
-				"arg_max(won, h) AS hw, arg_max(match_id, o) AS om, max(o) AS ov, arg_max(hero_id, o) AS oh, " +
-				"arg_max(epoch(start_time), o) AS ot, arg_max(won, o) AS ow, " +
-				"arg_max(match_id, d) AS dm, max(d) AS dv, arg_max(hero_id, d) AS dh, arg_max(epoch(start_time), d) AS dt, " +
-				"arg_max(won, d) AS dw FROM (SELECT match_id, hero_id, start_time, won, \"stats.player_damage\"[-1] AS d, " +
-				"\"stats.player_healing\"[-1] AS h, \"stats.boss_damage\"[-1] AS o FROM match_player WHERE account_id = " + acc +
-				" AND game_mode = 'Normal' AND match_mode IN ('Unranked', 'Ranked', 'NewPlayerPlacement')" +
-					(hero ? " AND hero_id = " + hero : "") + ")";
-			return DLRPage.get("/v1/sql?query=" + encodeURIComponent(sql), "sql").then(function (rows) {
-				var top = (rows || [])[0] || {}, out = [];
-				if (top.dv > 0) out.push(["dmg", Math.round(top.dv), top.dm || 0, top.dh || 0,
-					Math.round(top.dt || 0), top.dw ? 1 : 0]);
-				if (top.hv > 0) out.push(["heal", Math.round(top.hv), top.hm || 0, top.hh || 0,
-					Math.round(top.ht || 0), top.hw ? 1 : 0]);
-				if (top.ov > 0) out.push(["obj", Math.round(top.ov), top.om || 0, top.oh || 0,
-					Math.round(top.ot || 0), top.ow ? 1 : 0]);
-				return out;
+		var key = "dlr_pv_rec_" + acc;
+		var store = DLRPage.read(key, 3650 * 24 * HOUR) || { h: {}, full: 0, cur: 0, seen: 0 };
+		var now = Date.now(), kept = recordRows(store, hero);
+		if (store.seen && now - store.seen < REC_KEEP) return Promise.resolve(kept);
+		// (saved answer first, as cached() does)
+		if (kfState && kept.length) { kfState.stale++; return Promise.resolve(kept); }
+		var all = !store.full || now - store.full > REC_FULL;
+		var base = "/v1/matches/metadata?account_ids=" + acc + "&only_filtered_players=true&include_info=true" +
+			"&game_mode=normal&match_mode=unranked,ranked&order_by=match_id&order_direction=desc" +
+			"&extra_player_columns=" + REC_KINDS.map(function (kind) { return kind[1]; }).join(",") + "&limit=" + REC_PAGE +
+			"&min_unix_timestamp=" + (all ? 0 : Math.floor(store.seen / 1000) - REC_OVERLAP);
+		function page(below, left) {
+			return api(base + (below ? "&max_match_id=" + (below - 1) : "")).then(function (list) {
+				list = list || [];
+				var low = recordsMerge(store, list), more = list.length >= REC_PAGE && low > 0;
+				if (all) store.cur = more ? low : 0;
+				if (!more) {
+					if (all) store.full = now;
+					store.seen = now;
+				}
+				// (kept after every page: a read cut short goes on from here next time)
+				DLRPage.write(key, store);
+				if (more && left > 1) return page(low, left - 1);
+				return recordRows(store, hero);
 			});
+		}
+		return page(all ? store.cur : 0, REC_PAGES).catch(function (err) {
+			var rows = recordRows(store, hero, 1);
+			return rows.length ? rows : Promise.reject(err);
 		});
 	}
 
@@ -2507,5 +2552,5 @@ var DLRPV = (function () {
 		keepNatives: keepNatives, natives: natives, withNatives: withNatives, dayCounts: dayCounts, idNatives: idNatives,
 			pruneNatives: pruneNatives, clearNatives: clearNatives,
 		itemCards: itemCards, compactItem: compactItem, habits: habits, records: records, vsRank: vsRank,
-			vsRankHeroes: vsRankHeroes, recordsSql: recordsSql };
+			vsRankHeroes: vsRankHeroes, detailRecords: detailRecords };
 })();
