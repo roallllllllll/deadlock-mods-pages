@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=4f35ed5bd0"></script><script src="playstyle.js?v=55207912e3"></script><script src="pvdata.js?v=0db3e11806"></script><script>
+<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=4f35ed5bd0"></script><script src="playstyle.js?v=55207912e3"></script><script src="pvdata.js?v=6b0788ea2e"></script><script>
 // Bridge page of the Deadlock rank mod, opened by the game in a hidden HTML panel (the game's HTML panels only open
 // http(s) pages, so it is hosted on GitHub Pages):
 //   bridge.html#job=<profile|ranks|allbadges|party>&p=<title prefix>&q=<request id>
@@ -461,18 +461,19 @@ function peak(points) {
 // may be any amount above them, and LB_TOP_FIT below. The player's region is the one they played most in lately (/region, kept a week). The
 // place is looked for in the current season's board, else in the one before.
 // The answer per player is kept an hour: [place, region, season number], or null (never after a failed request).
-var LB_PREFIX = "dlr_lb2_", REGION_PREFIX = "dlr_region_";
+var LB_PREFIX = "dlr_lb2_", REGION_PREFIX = "dlr_region2_";
 var LB_KEEP_MS = 3600 * 1000, REGION_KEEP_MS = 7 * 24 * 3600 * 1000;
 var LB_FIT = 750, LB_TOP = 10, LB_TOP_FIT = 1500;   // points are far apart at the top
 var boards = {};   // region|leaderboard id -> { at, entries } while the page stays loaded
 
 function boardRegion(server) {
-	var name = String(server || "");
-	if (/^(eu|europe|south_africa)/.test(name)) return "Europe";
+	// (also as "dpkt-<city>", and European servers named by city or country)
+	var name = String(server || "").replace(/^dpkt-/, "");
+	if (/^(eu|europe|south_africa|london|frankfurt|stockholm|helsinki|vienna|falkenstein|poland|spain)/.test(name)) return "Europe";
 	if (/^us/.test(name)) return "NAmerica";
 	if (/^(chile|peru|argentina|south_america|brazil)/.test(name)) return "SAmerica";
 	if (/^(australia|oceania)/.test(name)) return "Oceania";
-	if (/^(singapore|japan|hong_kong|mp_hong_kong|seoul|asia|india|china)/.test(name)) return "Asia";
+	if (/^(singapore|japan|hong_kong|mp_hong_kong|seoul|asia|india|china|dubai|fujairah)/.test(name)) return "Asia";
 	return "";
 }
 

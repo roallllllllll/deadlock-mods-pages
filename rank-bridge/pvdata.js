@@ -1347,12 +1347,18 @@ var DLRPV = (function () {
 	function vrBadges(tier) {
 		return tier > 0 ? "&min_average_badge=" + (tier * 10 + 1) + "&max_average_badge=" + (tier * 10 + 6) : "";
 	}
+	// shot accuracy [13] and headshot rate [14] of a row are unknown where the accuracy isn't measured (shared.js
+	// aimMeasured); also run on rows read back from storage, which may have been kept with zeros
+	function aimRow(row) {
+		if (row && !DLRPage.aimMeasured({ accuracy: row[13] })) row[13] = row[14] = null;
+		return row;
+	}
 	function vrRow(list) {
 		var avg = (list || [])[0];
 		if (!avg || !avg.total_matches) return null;
 		function num(field) { return typeof avg[field] === "number" && isFinite(avg[field]) ? avg[field] : 0; }
 		function round3(value) { return Math.round(value * 1000) / 1000; }
-		return [avg.total_matches, num("avg_duration_s"), num("avg_kills"), num("avg_deaths"), num("avg_assists"),
+		var out = [avg.total_matches, num("avg_duration_s"), num("avg_kills"), num("avg_deaths"), num("avg_assists"),
 			num("avg_net_worth"), num("avg_last_hits"), num("avg_denies"), num("avg_player_damage"),
 			num("avg_player_damage_taken"), num("avg_damage_mitigated"), num("avg_player_healing"),
 			num("avg_self_healing"), num("avg_accuracy"), num("avg_crit_rate"), num("avg_permanent_buffs_per_min"),
@@ -1363,6 +1369,7 @@ var DLRPV = (function () {
 			num("avg_gold_treasure") + num("avg_gold_breakable") + num("avg_gold_ability_assassinate") +
 				num("avg_gold_item_goose_egg") + num("avg_gold_item_trophy_collector") + num("avg_gold_item_cultist_sacrifice")
 		].map(round3);
+		return aimRow(out);
 	}
 	// the player's side: the last VR_DAYS days, or all time with too few matches in them ([row, all])
 	function vrMine(acc) {
@@ -1391,7 +1398,7 @@ var DLRPV = (function () {
 				vrMode(tier, vsAll)).then(vrRow);
 		});
 		return Promise.all([vrMine(acc), rank]).then(function (both) {
-			return { b: tier, u: vsAll ? 1 : 0, all: both[0][1], y: both[0][0], r: both[1] };
+			return { b: tier, u: vsAll ? 1 : 0, all: both[0][1], y: aimRow(both[0][0]), r: aimRow(both[1]) };
 		});
 	}
 	function vsRankHeroes(acc, tier, all, vsAll) {
@@ -1939,12 +1946,12 @@ var DLRPV = (function () {
 		var buffs = player.power_up_buffs ? player.power_up_buffs.reduce(function (n, b) {
 			return n + (b.is_permanent ? b.value || 0 : 0);
 		}, 0) : null;
-		return [1, duration || 0, player.kills || 0, player.deaths || 0, player.assists || 0, player.net_worth || 0,
+		return aimRow([1, duration || 0, player.kills || 0, player.deaths || 0, player.assists || 0, player.net_worth || 0,
 			player.last_hits || 0, player.denies || 0, s.player_damage || 0, s.player_damage_taken || 0,
 			s.damage_mitigated || 0, s.player_healing || 0, s.self_healing || 0,
 			ratio(s.shots_hit || 0, (s.shots_hit || 0) + (s.shots_missed || 0)),
 			ratio(s.hero_bullets_hit_crit || 0, s.hero_bullets_hit || 0),
-			null === buffs || !(duration > 0) ? null : buffs / (duration / 60), 0, 0, 0, 0, 0, s.boss_damage || 0];
+			null === buffs || !(duration > 0) ? null : buffs / (duration / 60), 0, 0, 0, 0, 0, s.boss_damage || 0]);
 	}
 	function avgRows(rows) {
 		return rows[0].map(function (v, i) {
@@ -1992,7 +1999,7 @@ var DLRPV = (function () {
 		var r = cached("dlr_pv_xhr30_" + hero + "_" + (vsAll ? "u" : tier), XH_KEEP, function () {
 			return gameStats("&hero_ids=" + hero + "&min_unix_timestamp=" + vrSince(XH_DAYS) + vrMode(tier, vsAll));
 		});
-		return Promise.all([y, r]).then(function (both) { return { y: both[0], r: both[1] }; });
+		return Promise.all([y, r]).then(function (both) { return { y: aimRow(both[0]), r: aimRow(both[1]) }; });
 	}
 	// y: one match of this player, r: the player's usual on that hero (all time)
 	function matchRows(acc, id, hero) {
@@ -2006,7 +2013,7 @@ var DLRPV = (function () {
 		var r = cached("dlr_pv_xhu_" + acc + "_" + hero, 30 * MIN, function () {
 			return gameStats("&account_ids=" + acc + "&hero_ids=" + hero);
 		});
-		return Promise.all([y, r]).then(function (both) { return { y: both[0], r: both[1] }; });
+		return Promise.all([y, r]).then(function (both) { return { y: aimRow(both[0]), r: aimRow(both[1]) }; });
 	}
 	// y / r: this player's and the other's average over their newest shared matches (side "with": one team, "vs": two);
 	// n: how many of them had details for both
