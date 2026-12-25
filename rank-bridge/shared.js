@@ -427,8 +427,23 @@ var DLRPage = (function () {
 		return typeof hero.accuracy === "number" && hero.accuracy > 0;
 	}
 
+	// ---------- party mates without party data ----------
+	// deadlock-api has no party flag for some accounts (same_party=true answers [] for them over all time). Then a row
+	// of the plain same-team list counts as a party mate with MATE_SURE games together, or with MATE_MIN and MATE_SHARE
+	// of them started shortly after the previous shared one (match ids rise with time: MATE_GAP ids is about three times
+	// 90 minutes). Steam friends are added by the callers. games: matches_played, ids: the row's shared match ids
+	var MATE_MIN = 10, MATE_SURE = 30, MATE_GAP = 111000, MATE_SHARE = 0.35;
+	function partyLike(games, ids) {
+		if (!(games >= MATE_MIN)) return false;
+		if (games >= MATE_SURE) return true;
+		var sorted = (ids || []).map(Number).sort(function (a, b) { return a - b; }), close = 0;
+		for (var i = 1; i < sorted.length; i++) if (sorted[i] - sorted[i - 1] <= MATE_GAP) close++;
+		return close >= MATE_SHARE * games;
+	}
+
 	return {
 		aimMeasured: aimMeasured,
+		partyLike: partyLike, MATE_MIN: MATE_MIN,
 		params: params, tell: tell, esc: esc, read: read, write: write, get: get, apiFetch: apiFetch,
 		MAX_TIER: MAX_TIER, COLORS: COLORS, ROMAN: ROMAN, split: split, range: range, progress: progress, curve: curve,
 		seasons: seasons, loadSeasons: loadSeasons, seasonAt: seasonAt, RANK_BASE: RANK_BASE, winPts: winPts,

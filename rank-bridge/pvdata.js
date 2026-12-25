@@ -1788,7 +1788,7 @@ var DLRPV = (function () {
 			if (Array.isArray(mine) && mine[9]) nsb++;
 		});
 		// (Teammates' API / Vanilla box: sb only with Vanilla; null = deadlock-api's matches alone)
-		return "dlr_pv_mt17_" + acc + "_" + side + "_" + season + "_" + (sb ? "v" + nsb : "a");
+		return "dlr_pv_mt18_" + acc + "_" + side + "_" + season + "_" + (sb ? "v" + nsb : "a");
 	}
 	// (1.98 rebuild 4) the ranks loadMates left unknown (data.rp: deadlock-api's /rank answers that need a match-history
 	// ask, bridge.html rankFix): resolves {account: [badge, earlier season]}, and puts them into data and its kept copy
@@ -1881,7 +1881,7 @@ var DLRPV = (function () {
 		});
 	}
 
-	var SP_EMPTY = "dlr_pv_spe_", SP_EMPTY_MS = 3 * DAYMS;
+	var SP_EMPTY = "dlr_pv_spe2_", SP_EMPTY_MS = 3 * DAYMS;
 	// the matches with one player: {match id: 1}; "with" = on this player's team (deadlock-api's party list, the same team
 	// list when that one is empty, as Teammates), plus kept scoreboards of game-only matches
 	function mateIds(acc, mate, side, sb) {
@@ -1908,7 +1908,7 @@ var DLRPV = (function () {
 			return ids.filter(function (x) { return all[x]; });
 		});
 		// (user 2026-12-23: also everyone on the Teammates "with" list: ever in the party; when deadlock-api flags no
-		// party for this player, the list's own fallback, the 60 most played with)
+		// party for this player, the list's own estimate, shared.js partyLike)
 		var party = cached("dlr_pv_pm1_" + acc, 30 * MIN, function () {
 			return api("/v1/players/" + acc + "/mate-stats?same_party=true&min_matches_played=1").then(function (list) {
 				var out = {};
@@ -1919,10 +1919,10 @@ var DLRPV = (function () {
 			var ever = [];
 			Object.keys(byMatch).forEach(function (key) { ever = ever.concat(byMatch[key]); });
 			if (ever.length || !ids || !ids.length) return { now: byMatch[id] || [], ever: ever };
-			return cached("dlr_pv_pmp_" + acc, 30 * MIN, function () {
-				return api("/v1/players/" + acc + "/mate-stats").then(function (list) {
-					return (list || []).slice().sort(function (a, b) { return b.matches_played - a.matches_played; })
-						.slice(0, 60).map(function (row) { return row.mate_id; });
+			return cached("dlr_pv_pmp2_" + acc, 30 * MIN, function () {
+				return api("/v1/players/" + acc + "/mate-stats?min_matches_played=" + DLRPage.MATE_MIN).then(function (list) {
+					return (list || []).filter(function (row) { return DLRPage.partyLike(row.matches_played, row.matches); })
+						.map(function (row) { return row.mate_id; });
 				});
 			}).then(function (top) { return { now: byMatch[id] || [], ever: top }; });
 		});
@@ -2041,8 +2041,16 @@ var DLRPV = (function () {
 		var query = rangeQuery(seasonRange(season)) + "&min_matches_played=2";
 		// deadlock-api's party flag is missing for some accounts' matches (same_party=true answers [] for them, while the
 		// same query for a friend lists them): then the plain same-team list is used, and only the Steam friends of this
-		// player, or the ones met at least FALLBACK_MIN times, are kept as the people he plays with (est)
-		var est = 0, FALLBACK_MIN = 5;
+		// player, or the rows shared.js partyLike counts, are kept as the people they play with (est). Missing = no party
+		// row for all time: a season that is empty for a player with party data had no party games
+		var est = 0;
+		// (party / solo count every party mate on record, not only the listed ones: a = their accounts, p = the match ids)
+		var partyAccs = [], partyGames = [];
+		function partyIn(rows) {
+			var ids = {};
+			rows.forEach(function (row) { row[3].forEach(function (id) { ids[id] = 1; }); });
+			return { a: rows.map(function (row) { return row[0]; }), p: Object.keys(ids).map(Number) };
+		}
 		function rowsOf(list) {
 			return (list || []).map(function (row) {
 				return [side === "with" ? row.mate_id : row.enemy_id, row.matches_played, row.wins || 0, row.matches || []];
@@ -2052,27 +2060,55 @@ var DLRPV = (function () {
 		// (1.75: deadlock-api's list is kept under a key of its own, without the kept-scoreboard count: a newly saved
 		// scoreboard only redoes the merge below, and a failed ask (429 hold, network) falls back to the kept list.
 		// Before, each new scoreboard made a new key, so a failure had nothing to fall back to: "Could not load")
-		// (1.98 rebuild 4: an account whose same_party list came back empty is asked the plain list at once for SP_EMPTY_MS
-		// (the empty ask cost 7-9 s every time); the page's kept flag "dlr_pv_spe_<acc>" (written for all seasons only,
-		// also by bridge.html partyMates: empty for all time is empty for any season)
+		// (1.98 rebuild 4: an account without party data is asked the plain list at once for SP_EMPTY_MS (the empty ask
+		// cost 7-9 s every time); the page's kept flag "dlr_pv_spe2_<acc>" (also written by bridge.html partyMates)
 		var spEmpty = side === "with" && !!DLRPage.read(SP_EMPTY + acc, SP_EMPTY_MS);
-		var load = cached("dlr_pv_mtl1_" + acc + "_" + side + "_" + season, 15 * MIN, function () {
+		var load = cached("dlr_pv_mtl2_" + acc + "_" + side + "_" + season, 15 * MIN, function () {
 			function plain() {
+				// (the player's own friend list, to find friends below the 60 most played: not waited for long, the kept
+				// marks stand in)
+				var own = steamProfiles([Number(acc)]);
 				return api("/v1/players/" + acc + "/mate-stats?" + query.slice(1)).then(function (all) {
-					return { r: rowsOf(all).slice(0, 60), est: 1 };
+					return Promise.race([own, new Promise(function (ok) { setTimeout(ok, STEAM_GRACE_MS); })]).then(function (profiles) {
+						var friends = keptFriends(acc), rows = rowsOf(all);
+						(((profiles || {})[acc] || {}).f || []).forEach(function (id) { friends[id] = 1; });
+						var mine = rows.filter(function (row) { return friends[row[0]] || DLRPage.partyLike(row[1], row[3]); });
+						var out = partyIn(mine);
+						// (kept: the 60 most played, plus every row that counts)
+						out.r = rows.filter(function (row, i) { return i < 60 || mine.indexOf(row) >= 0; });
+						out.est = 1;
+						return out;
+					});
 				});
 			}
 			if (spEmpty) return plain();
-			var req = side === "with" ? api("/v1/players/" + acc + "/mate-stats?same_party=true" + query)
+			// (party mates: 1 game is asked for, so the boxes count every party game; the list starts at 2)
+			var req = side === "with" ? api("/v1/players/" + acc + "/mate-stats?same_party=true" +
+				query.replace("min_matches_played=2", "min_matches_played=1"))
 				: api("/v1/players/" + acc + "/enemy-stats?" + query.slice(1));
 			return req.then(function (list) {
-				var rows = rowsOf(list);
-				if (side !== "with" || rows.length) return { r: rows.slice(0, 60), est: 0 };
-				if (season === "all") DLRPage.write(SP_EMPTY + acc, { d: 2 });
-				return plain();
+				var every = rowsOf(list), rows = side === "with" ? every.filter(function (row) { return row[1] >= 2; }) : every;
+				function none() {
+					DLRPage.write(SP_EMPTY + acc, { d: 1 });
+					return plain();
+				}
+				function known() {
+					var out = partyIn(every);
+					out.r = rows.slice(0, 60);
+					out.est = 0;
+					return out;
+				}
+				if (side !== "with") return { r: rows.slice(0, 60), est: 0 };
+				if (every.length) return known();
+				if (season === "all") return none();
+				return api("/v1/players/" + acc + "/mate-stats?same_party=true&min_matches_played=1").then(function (ever) {
+					return (ever || []).length ? known() : none();
+				});
 			});
 		}).then(function (kept) {
 			est = kept.est;
+			partyAccs = kept.a || [];
+			partyGames = kept.p || [];
 			// (copies: the merge below replaces rows, never edits the kept ones)
 			return kept.r.map(function (row) { return [row[0], row[1], row[2], (row[3] || []).slice()]; });
 		});
@@ -2135,7 +2171,7 @@ var DLRPV = (function () {
 			}).then(function (answers) {
 				var profiles = answers[0], badges = answers[1], namesLate = answers[2];
 				var friends = namesLate ? keptFriends(acc) : mateFriends(acc, list, profiles);
-				if (est) list = list.filter(function (row) { return friends[row[0]] || row[1] >= FALLBACK_MIN; });
+				if (est) list = list.filter(function (row) { return friends[row[0]] || DLRPage.partyLike(row[1], row[3]); });
 				// (build 160: each listed mate's games also get the game-only ones where they were on this player's team)
 				if (sbx.length) list = list.map(function (row) {
 					var add = sbx.filter(function (entry) {
@@ -2192,6 +2228,13 @@ var DLRPV = (function () {
 				if (side === "with") {
 					var seasonSpan = seasonRange(season), party = {};
 					list.forEach(function (row) { row[3].forEach(function (id) { party[id] = 1; }); });
+					partyGames.forEach(function (id) { party[id] = 1; });
+					// (game-only matches with a party mate who has no row)
+					var unlisted = {};
+					partyAccs.forEach(function (id) { unlisted[id] = 1; });
+					sbx.forEach(function (entry) {
+						if (entry[1].some(function (id) { return unlisted[id]; })) party[entry[0][M.id]] = 1;
+					});
 					var split = [0, 0, 0, 0], partyKda = [0, 0, 0, 0], soloKda = [0, 0, 0, 0], loaded = [0, 0];
 					mh.forEach(function (m) {
 						if (!counted(m) || (seasonSpan && (m[M.t] < seasonSpan[0] || (seasonSpan[1] && m[M.t] >= seasonSpan[1])))) return;

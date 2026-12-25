@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=4f35ed5bd0"></script><script src="playstyle.js?v=55207912e3"></script><script src="pvdata.js?v=6b0788ea2e"></script><script>
+<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=441e26e14f"></script><script src="playstyle.js?v=55207912e3"></script><script src="pvdata.js?v=b523e46bed"></script><script>
 // Bridge page of the Deadlock rank mod, opened by the game in a hidden HTML panel (the game's HTML panels only open
 // http(s) pages, so it is hosted on GitHub Pages):
 //   bridge.html#job=<profile|ranks|allbadges|party>&p=<title prefix>&q=<request id>
@@ -696,7 +696,7 @@ function prune() {
 // Steam friends in one team of a match, grouped: players who are Steam friends (directly or through each other) and
 // on the same side most likely queued together (deadlock-api's own "same party" rule). Groups of two or more, as
 // lists of accounts.
-var PARTY_PREFIX = "dlr_party_";
+var PARTY_PREFIX = "dlr_party2_";
 var PARTY_KEEP_MS = 6 * 3600 * 1000;
 
 function friendGroups(profiles, sides, extra) {
@@ -735,13 +735,10 @@ function friendGroups(profiles, sides, extra) {
 
 // build 119: who a player was in a party with at least PH_MIN times (deadlock-api's same_party flag, as the Teammates
 // tab), kept PH_KEEP_MS per player. Resolves to a list of accounts ([] when deadlock-api has no party data for them)
-// build 135: deadlock-api's party flag is missing for some accounts (same_party=true answers []), as the Teammates tab
-// already knew (pvdata.js loadMates): then the plain same-team list, keeping mates met at least PH_FALLBACK times (the
-// Teammates tab's rule; a stranger lands on your team that often only by queueing with you). New key prefix: the 1.34
-// lists kept [] for those accounts for 6 h
-// build 153: one party game together on record is enough (user, 2026-12-09; was 2). New key prefix: the 1.52 lists
-// were asked with 2
-var PH_PREFIX = "dlr_ph3_", PH_KEEP_MS = 6 * 3600 * 1000, PH_MIN = 1, PH_AT_ONCE = 3, PH_FALLBACK = 5;
+// Without party data (deadlock-api's flag is missing for some accounts): the plain same-team list and the Teammates
+// tab's estimate (shared.js partyLike; friends are grouped by friendGroups). New key prefix: the estimate changed
+// build 153: one party game together on record is enough (user, 2026-12-09; was 2)
+var PH_PREFIX = "dlr_ph4_", PH_KEEP_MS = 6 * 3600 * 1000, PH_MIN = 1, PH_AT_ONCE = 3;
 function partyMates(acc) {
 	try {
 		var cached = JSON.parse(localStorage.getItem(PH_PREFIX + acc) || "null");
@@ -751,20 +748,20 @@ function partyMates(acc) {
 		try { localStorage.setItem(PH_PREFIX + acc, JSON.stringify({ at: Date.now(), m: mates })); } catch (x) { }
 		return mates;
 	}
-	function ids(list, min) {
+	function ids(list, counts) {
 		return (list || []).filter(function (mate) {
-			return mate && mate.matches_played >= min;
+			return mate && counts(mate);
 		}).map(function (mate) { return String(mate.mate_id); });
 	}
-	// (1.98 rebuild 4: an account whose same_party list was empty skips it for 3 days. Flag shared with pvdata.js
-	// loadMates: d 1 = empty here (1 game, all time), d 2 = empty there (2 games): only 1 skips here)
-	var spKept = DLRPage.read("dlr_pv_spe_" + acc, 3 * 864e5), spEmpty = !!spKept && spKept.d === 1;
+	// (1.98 rebuild 4: an account without party data skips the party ask for 3 days. Flag shared with pvdata.js
+	// loadMates: no same_party row at all, 1 game, all time)
+	var spKept = DLRPage.read("dlr_pv_spe2_" + acc, 3 * 864e5), spEmpty = !!spKept && spKept.d === 1;
 	return (spEmpty ? Promise.resolve([]) : get("/v1/players/" + acc + "/mate-stats?same_party=true&min_matches_played=" + PH_MIN, "ph"))
 		.then(function (list) {
-			if ((list || []).length) return keep(ids(list, PH_MIN));
-			spEmpty || DLRPage.write("dlr_pv_spe_" + acc, { d: 1 });
-			return get("/v1/players/" + acc + "/mate-stats?min_matches_played=" + PH_FALLBACK, "ph").then(function (all) {
-				return keep(ids(all, PH_FALLBACK));
+			if ((list || []).length) return keep(ids(list, function (mate) { return mate.matches_played >= PH_MIN; }));
+			spEmpty || DLRPage.write("dlr_pv_spe2_" + acc, { d: 1 });
+			return get("/v1/players/" + acc + "/mate-stats?min_matches_played=" + DLRPage.MATE_MIN, "ph").then(function (all) {
+				return keep(ids(all, function (mate) { return DLRPage.partyLike(mate.matches_played, mate.matches); }));
 			});
 		});
 }
