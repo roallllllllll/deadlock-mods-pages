@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=708b294fc6"></script><script src="playstyle.js?v=55207912e3"></script><script src="pvdata.js?v=fbd88dbe98"></script><script>
+<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=4f35ed5bd0"></script><script src="playstyle.js?v=55207912e3"></script><script src="pvdata.js?v=0db3e11806"></script><script>
 // Bridge page of the Deadlock rank mod, opened by the game in a hidden HTML panel (the game's HTML panels only open
 // http(s) pages, so it is hosted on GitHub Pages):
 //   bridge.html#job=<profile|ranks|allbadges|party>&p=<title prefix>&q=<request id>
@@ -312,11 +312,12 @@ function percentile(value, dist) {
 	return steps[steps.length - 1];
 }
 
-// weighted average of a per-hero rate (weights: matches played on the hero)
+// weighted average of a per-hero aim rate (weights: matches played on the hero); heroes without measured aim are
+// left out (shared.js aimMeasured)
 function average(list, field) {
 	var sum = 0, games = 0;
 	list.forEach(function (hero) {
-		if (typeof hero[field] !== "number" || !hero.matches_played) return;
+		if (!DLRPage.aimMeasured(hero) || typeof hero[field] !== "number" || !hero.matches_played) return;
 		sum += hero[field] * hero.matches_played;
 		games += hero.matches_played;
 	});
@@ -454,11 +455,15 @@ function peak(points) {
 
 // ---------- leaderboard ----------
 // Valve's leaderboards are per region (deadlock-api: Europe, Asia, NAmerica, SAmerica, Oceania) and per season; an
-// entry has a name and the accounts it may be (possible_account_ids). The player's region is the one they played most
-// in lately (/region, kept a week). The place is looked for in the current season's board, else in the one before.
-// The answer per player is kept an hour: [place, region, season number], or null.
-var LB_PREFIX = "dlr_lb_", REGION_PREFIX = "dlr_region_";
+// entry has a name and the accounts it may be (possible_account_ids), matched by name, so a listed account can be
+// someone else's: a place is taken only when the player's rank points of that season are within LB_FIT of the median
+// of the entries next to it (the nearest above and below that can only be one account). Up to place LB_TOP the points
+// may be any amount above them, and LB_TOP_FIT below. The player's region is the one they played most in lately (/region, kept a week). The
+// place is looked for in the current season's board, else in the one before.
+// The answer per player is kept an hour: [place, region, season number], or null (never after a failed request).
+var LB_PREFIX = "dlr_lb2_", REGION_PREFIX = "dlr_region_";
 var LB_KEEP_MS = 3600 * 1000, REGION_KEEP_MS = 7 * 24 * 3600 * 1000;
+var LB_FIT = 750, LB_TOP = 10, LB_TOP_FIT = 1500;   // points are far apart at the top
 var boards = {};   // region|leaderboard id -> { at, entries } while the page stays loaded
 
 function boardRegion(server) {
@@ -494,11 +499,67 @@ function board(region, id) {
 	});
 }
 
-function placeIn(entries, acc) {
-	var num = Number(acc);
-	for (var i = 0; i < entries.length; i++)
-		if ((entries[i].possible_account_ids || []).indexOf(num) >= 0) return entries[i].rank;
-	return 0;
+// every entry that may be the account: { rank, near: the accounts of the nearest entries above and below that can
+// only be one account, not the player's }
+function spotsOf(entries, num) {
+	var sorted = entries.slice().sort(function (a, b) { return a.rank - b.rank; }), spots = [];
+	sorted.forEach(function (entry, at) {
+		if ((entry.possible_account_ids || []).indexOf(num) < 0) return;
+		var near = [];
+		[-1, 1].forEach(function (step) {
+			for (var i = at + step; sorted[i]; i += step) {
+				var ids = sorted[i].possible_account_ids || [];
+				if (ids.length === 1 && ids[0] !== num) return near.push(ids[0]);
+			}
+		});
+		if (near.length) spots.push({ rank: entry.rank, near: near });
+	});
+	return spots;
+}
+
+// /players/rank rows -> { account: rank points }, only where the newest ranked match is one of the season's
+function seasonPoints(rows, season) {
+	var out = {};
+	rows.forEach(function (row) {
+		var last = row && row.last_match;
+		if (!last || typeof last.player_rank_final_flat_progress !== "number") return;
+		if (last.start_time >= season.start && (!season.end || last.start_time < season.end))
+			out[row.account_id] = last.player_rank_final_flat_progress;
+	});
+	return out;
+}
+
+// the spot whose neighbors' points are closest to the player's: its place, or 0 when none is close enough
+function fittingPlace(spots, points, num) {
+	var mine = points[num], best = null;
+	if (mine === undefined) return 0;
+	spots.forEach(function (spot) {
+		var near = spot.near.map(function (id) { return points[id]; }).filter(function (p) { return p !== undefined; });
+		if (!near.length) return;
+		// (two neighbors at most, so the median is their mean)
+		var diff = mine - near.reduce(function (sum, p) { return sum + p; }, 0) / near.length;
+		var top = spot.rank <= LB_TOP, off = top ? Math.max(0, -diff) : Math.abs(diff), gap = Math.abs(diff);
+		if (off <= (top ? LB_TOP_FIT : LB_FIT) && (!best || off < best.off || (off === best.off && gap < best.gap)))
+			best = { rank: spot.rank, off: off, gap: gap };
+	});
+	return best ? best.rank : 0;
+}
+
+// the player's place on that season's board, 0 without a fitting one; rejects when a request fails
+function placeOn(region, season, num) {
+	return board(region, season.lb || 0).then(function (entries) {
+		var spots = spotsOf(entries, num);
+		if (!spots.length) return 0;
+		// the player and every neighbor in one request
+		var ids = [num];
+		spots.forEach(function (spot) {
+			spot.near.forEach(function (id) { if (ids.indexOf(id) < 0) ids.push(id); });
+		});
+		return get("/v1/players/rank?account_ids=" + ids.join(","), "rank").then(function (rows) {
+			if (!Array.isArray(rows)) return Promise.reject("rank answer");
+			return fittingPlace(spots, seasonPoints(rows, season), num);
+		});
+	});
 }
 
 function leaderboardPlace(acc) {
@@ -515,12 +576,11 @@ function leaderboardPlace(acc) {
 		if (!reg) return null;
 		var list = DLRPage.seasons(), cur = DLRPage.seasonAt(Date.now() / 1000), i = list.indexOf(cur);
 		var prev = i > 0 ? list[i - 1] : null;
-		return board(reg, cur.lb || 0).then(function (entries) {
-			var place = placeIn(entries, acc);
+		var num = Number(acc);
+		return placeOn(reg, cur, num).then(function (place) {
 			if (place) return [place, reg, cur.n];
 			if (!prev || !prev.lb) return null;
-			return board(reg, prev.lb).then(function (old) {
-				var oldPlace = placeIn(old, acc);
+			return placeOn(reg, prev, num).then(function (oldPlace) {
 				return oldPlace ? [oldPlace, reg, prev.n] : null;
 			});
 		});
@@ -924,7 +984,8 @@ var jobs = {
 		}, function () { return []; });
 		var stats = Promise.all([heroes, metrics()]).then(function (answers) {
 			var accuracy = average(answers[0], "accuracy"), headshots = average(answers[0], "crit_shot_rate"), dist = answers[1];
-			if (accuracy === null && headshots === null) return;
+			// (no hero-stats answer: what was saved stays; heroes but none measured: both are saved as unknown)
+			if (!answers[0].length) return;
 			saved.p = {
 				acc: [round(accuracy, 4), round(percentile(accuracy, dist && dist.accuracy), 1)],
 				hs: [round(headshots, 4), round(percentile(headshots, dist && dist.crit_shot_rate), 1)]

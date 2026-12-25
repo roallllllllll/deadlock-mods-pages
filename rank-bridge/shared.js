@@ -420,7 +420,15 @@ var DLRPage = (function () {
 		return us ? m + "/" + d + "/" + y : two(d) + "." + two(m) + "." + y;
 	}
 
+	// ---------- hero stats ----------
+	// deadlock-api gives accuracy 0 for a hero whose shots it doesn't measure: such a hero-stats row says nothing about
+	// accuracy or headshot rate (a 0% headshot rate beside a real accuracy is a real one)
+	function aimMeasured(hero) {
+		return typeof hero.accuracy === "number" && hero.accuracy > 0;
+	}
+
 	return {
+		aimMeasured: aimMeasured,
 		params: params, tell: tell, esc: esc, read: read, write: write, get: get, apiFetch: apiFetch,
 		MAX_TIER: MAX_TIER, COLORS: COLORS, ROMAN: ROMAN, split: split, range: range, progress: progress, curve: curve,
 		seasons: seasons, loadSeasons: loadSeasons, seasonAt: seasonAt, RANK_BASE: RANK_BASE, winPts: winPts,

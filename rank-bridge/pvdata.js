@@ -1315,12 +1315,12 @@ var DLRPV = (function () {
 		return cached("dlr_pv_hs_" + acc + "_" + season + "_" + mode, 10 * MIN, function () {
 			return api("/v1/players/hero-stats?account_ids=" + acc + "&game_mode=normal" + query).then(function (list) {
 				return (list || []).filter(function (row) { return row.matches_played > 0; }).map(function (row) {
-					var mins = (row.time_played || 0) / 60, per = mins / row.matches_played;
+					var mins = (row.time_played || 0) / 60, per = mins / row.matches_played, aim = DLRPage.aimMeasured(row);
 					return [row.hero_id, row.matches_played, row.wins || 0, row.kills || 0, row.deaths || 0, row.assists || 0,
 						Math.round((row.networth_per_min || 0) * per), Math.round((row.damage_per_min || 0) * per),
 						row.time_played || 0, row.last_played || 0,
-						typeof row.accuracy === "number" ? Math.round(row.accuracy * 1e4) / 1e4 : null,
-						typeof row.crit_shot_rate === "number" ? Math.round(row.crit_shot_rate * 1e4) / 1e4 : null,
+						aim ? Math.round(row.accuracy * 1e4) / 1e4 : null,
+						aim && typeof row.crit_shot_rate === "number" ? Math.round(row.crit_shot_rate * 1e4) / 1e4 : null,
 						row.total_player_damage || 0, row.total_boss_damage || 0, Math.round((row.networth_per_min || 0) * mins),
 						Math.round((row.last_hits_per_min || 0) * mins), Math.round((row.denies_per_match || 0) * row.matches_played)];
 				}).sort(function (a, b) { return b[1] - a[1]; });
