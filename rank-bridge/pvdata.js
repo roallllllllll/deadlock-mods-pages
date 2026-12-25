@@ -1281,7 +1281,9 @@ var DLRPV = (function () {
 
 	function seasonRange(which) {
 		if (!which || which === "all") return null;
-		var list = DLRPage.seasons(), picked = which === "cur" ? DLRPage.seasonAt(Date.now() / 1000)
+		var list = DLRPage.seasons();
+		if (which === "pre") return [1, list[0].start]; // (everything before Season 1)
+		var picked = which === "cur" ? DLRPage.seasonAt(Date.now() / 1000)
 			: list.filter(function (season) { return String(season.n) === String(which); })[0];
 		return picked ? [picked.start, picked.end || 0] : null;
 	}
