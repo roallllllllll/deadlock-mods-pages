@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=4f01de4635"></script><script src="playstyle.js?v=55207912e3"></script><script src="pvdata.js?v=dadd9a727b"></script><script>
+<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=b2ab8a0c5a"></script><script src="playstyle.js?v=55207912e3"></script><script src="pvdata.js?v=904c7af3f4"></script><script>
 // Bridge page of the Deadlock rank mod, opened by the game in a hidden HTML panel (the game's HTML panels only open
 // http(s) pages, so it is hosted on GitHub Pages):
 //   bridge.html#job=<profile|ranks|allbadges|party>&p=<title prefix>&q=<request id>
@@ -1149,6 +1149,10 @@ var jobs = {
 					return h0;
 				});
 			}).then(function (h0) {
+				// (res=m: MVP or a key player, from the saved awards)
+				if (filter.res === "m") {
+					filter.awards = DLRPV.awards(acc, (noNat ? h0.d : DLRPV.withNatives(acc, h0.d, 1)).map(function (row) { return row[0]; }));
+				}
 				// (1.64: the Matches tab's Vanilla line: [loaded, not loaded] game-only matches of this filter)
 				var vnc = null;
 				if (filter.van) {
@@ -1163,7 +1167,7 @@ var jobs = {
 					if (/^(hdmg|odmg|heal)$/.test(filter.sort)) DLRPV.fillStats(acc, sel);
 					// (the calendar's days: the matches of the same filters on any day)
 					var days = DLRPV.dayCounts(filter.day ? DLRPV.matches(rowsKda,
-						{ hero: filter.hero, mode: filter.mode, res: filter.res, season: filter.season, van: filter.van, ids: filter.ids }) : sel);
+						{ hero: filter.hero, mode: filter.mode, res: filter.res, awards: filter.awards, season: filter.season, van: filter.van, ids: filter.ids }) : sel);
 					// (the calendar's days go after it in messages of their own: with them in it, a long history made it
 					// longer than a page title carries, and the game never saw it)
 					var sumMsg = { k: "sum", d: DLRPV.summary(counted, saved && saved.g, filter), stale: h0.stale ? 1 : 0,
@@ -1171,6 +1175,11 @@ var jobs = {
 					if (stage) sumMsg.st = stage;
 					if (vnc) sumMsg.vn = vnc;
 					job.send(sumMsg, 0);
+					// (res=m: "aws" which matches of the other filters still need their award asked for, for the mod to ask)
+					if (filter.res === "m") {
+						var todo = DLRPV.awardTodo(acc, DLRPV.matches(rowsKda, Object.assign({}, filter, { res: "" })).map(function (row) { return row[0]; }));
+						job.send({ k: "aws", ids: todo.ids, left: todo.left, na: todo.na }, 0);
+					}
 					job.sendList("dc", days, 0, { n: days.length });
 					var shown = sel.slice(from, from + n).map(function (row) { return DLRPV.row(row, streaks); });
 					// (1.72, user 2026-12-09: on "Vanilla only (Ranked + Unranked)" a row with no kept scoreboard with the
@@ -1251,17 +1260,22 @@ var jobs = {
 			}, fail);
 		} else if (part === "b") {
 			var ids = String(P.get("ids") || "").split(",").filter(function (id) { return /^\d+$/.test(id); }).slice(0, 20);
-			DLRPV.builds(acc, ids).then(function (out) {
+			// (aw=1, the awards check: after the items "aw" {match: mvp_rank, 0 none} of the matches now known, and a failed
+			// request is an error even with every item saved)
+			var aw = P.get("aw") === "1", known = function (fin) { job.send({ k: "aw", d: DLRPV.awardsKnown(acc, ids) }, fin); };
+			DLRPV.builds(acc, ids, aw).then(function (out) {
 				// (each match's [hero damage, objective damage, healing] go in a message of their own, kind "bs")
 				var stats = DLRPV.matchStats(acc, ids), has = Object.keys(stats).length > 0;
-				sendBuilds(job, P.get("sh") === "1", acc, ids, out, !has);
-				if (has) job.sendMap("bs", stats, 1);
+				sendBuilds(job, P.get("sh") === "1", acc, ids, out, !has && !aw);
+				if (has) job.sendMap("bs", stats, !aw);
+				if (aw) known(1);
 			}, function (err) {
 				// (the request failed, e.g. deadlock-api's cooldown: what is kept still goes out, then the error, which the
 				// game answers with a retry later rather than with empty builds)
 				var kept = DLRPV.cachedBuilds(acc, ids), stats = DLRPV.matchStats(acc, ids);
 				sendBuilds(job, P.get("sh") === "1", acc, ids, kept, 0);
 				if (Object.keys(stats).length) job.sendMap("bs", stats, 0);
+				if (aw) known(0);
 				fail(err);
 			});
 		} else if (part === "tl") {
@@ -1360,6 +1374,9 @@ var jobs = {
 				if (/HTTP 404/.test(String(err))) return sbmSend(1);
 				fail(err);
 			});
+		} else if (part === "mvp") {
+			// (the match drawer's trophies, part=mvp&id=) every player's award of one match: "mvp" {account: mvp_rank}
+			DLRPV.matchAwards(Number(P.get("id")) || 0).then(function (out) { job.send({ k: "mvp", d: out }, 1); }, fail);
 		} else if (part === "hs") {
 			// (1.90) the game's own per-hero numbers the mod read on the profile (dlr_hs: {t, h: {hero: [games, wins, kills,
 			// assists, souls, hero damage, objective damage, healing]}, g / w: the game's Played / wins then, pt: last partial

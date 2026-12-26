@@ -41,7 +41,7 @@ var DLRPage = (function () {
 	// kept until it is added here.
 	var DOWNLOADABLE = ["dlr_player_", "dlr_badge_", "dlr_rh_", "dlr_metrics", "dlr_lb", "dlr_region", "dlr_party",
 		"dlr_ph", "dlr_seasons", "dlr_heroes_", "dlr_hp2_", "dlr_ps_", "dlr_pv_mh", "dlr_pv_builds", "dlr_pv_bstats",
-		"dlr_pv_mx", "dlr_pv_tl", "dlr_pv_rec_", "dlr_pv_is_", "dlr_pv_items_", "dlr_pv_hs_", "dlr_pv_vr", "dlr_pv_xh",
+		"dlr_pv_mx", "dlr_pv_mvp", "dlr_pv_tl", "dlr_pv_rec_", "dlr_pv_is_", "dlr_pv_items_", "dlr_pv_hs_", "dlr_pv_vr", "dlr_pv_xh",
 		"dlr_pv_xm_", "dlr_pv_xt_", "dlr_pv_names", "dlr_pv_fr_", "dlr_pv_mt", "dlr_pv_spe", "dlr_pv_pm"];
 	// room is made at most once a ROOM_MS; an entry that can't be downloaded again always tries
 	var ROOM_MS = 60 * 1000, madeRoom = 0;

@@ -495,6 +495,8 @@ var DLRPV = (function () {
 			if (!modeOk(m, filter.mode)) return false;
 			if (filter.res === "w" && !m[M.win]) return false;
 			if (filter.res === "l" && (m[M.win] || m[M.ns])) return false;
+			// ("m": the player was MVP or a key player; filter.awards: awards() of the list's matches)
+			if (filter.res === "m" && !(filter.awards || {})[m[M.id]]) return false;
 			if (filter.season && DLRPage.seasonAt(m[M.t]).n !== filter.season) return false;
 			return true;
 		});
@@ -647,7 +649,7 @@ var DLRPV = (function () {
 		// (and the season for ranked: picking another mode clears it), whichever mode or Vanilla choice is picked)
 		var filters = filter || {};
 		sum.mc = ["ranked", "unranked", "other"].map(function (mode) {
-			return matches(list, { hero: filters.hero, res: filters.res, day: filters.day,
+			return matches(list, { hero: filters.hero, res: filters.res, awards: filters.awards, day: filters.day,
 				season: mode === "ranked" ? filters.season : 0, mode: mode }).length;
 		});
 		// (build 146: the current season's start (unix s): the mod's rank calculation and chart rows stop there; 1.45's
@@ -1010,8 +1012,60 @@ var DLRPV = (function () {
 	// the matches the player has an award in: 1 MVP, 2 or 3 key player
 	function awards(acc, ids) { return mxPick(acc, ids, 3); }
 
+	// every player's award of one match (the drawer's scoreboard): {account: mvp_rank}, only players with one. The
+	// newest MVP_MAX matches are kept (a finished match doesn't change); a match deadlock-api doesn't know isn't
+	var MVP_KEY = "dlr_pv_mvp1", MVP_MAX = 300;
+	function mvpRead() {
+		return (DLRPage.read(MVP_KEY, MX_DAYS * DAYMS) || {}).m || {};
+	}
+	function matchAwards(id) {
+		var kept = mvpRead()[id];
+		if (kept) return Promise.resolve(kept[1]);
+		// (the items request without an account: the form known to give mvp_rank, finding 2026-12-25)
+		return api("/v1/matches/metadata?match_ids=" + id +
+			"&include_player_items=true&include_player_info=true&include_info=false&include_player_stats=true").then(function (list) {
+			var players = (((list || [])[0]) || {}).players || [], out = {};
+			players.forEach(function (player) {
+				if (Number(player.mvp_rank)) out[player.account_id] = Number(player.mvp_rank);
+			});
+			if (!players.length) return out;
+			var all = mvpRead(), ids;
+			all[id] = [Math.round(Date.now() / 1000), out];
+			ids = Object.keys(all);
+			if (ids.length > MVP_MAX) ids.sort(function (a, b) { return all[b][0] - all[a][0]; }).slice(MVP_MAX)
+				.forEach(function (old) { delete all[old]; });
+			DLRPage.write(MVP_KEY, { m: all });
+			return out;
+		}, function (err) {
+			return /HTTP 404/.test(String(err)) ? {} : Promise.reject(err);
+		});
+	}
+
+	// which of these matches (newest first) have an award not known yet: { ids: the next 20 to ask, left: how many can
+	// be asked, na: how many can't be checked now (no id, or deadlock-api had nothing and the pause isn't over) }
+	function awardTodo(acc, ids) {
+		var all = mxRead(), tries = (DLRPage.read(BSTATS_TRY_KEY, 7 * DAYMS) || {}).m || {}, out = { ids: [], left: 0, na: 0 };
+		ids.forEach(function (id) {
+			var key = acc + ":" + id, entry = all[key];
+			if (entry && entry[3] !== null && entry[3] !== undefined) return;
+			if (!(id > 0) || (!(entry && entry[1]) && !statDue(tries, key))) return out.na++;
+			out.left++;
+			if (out.ids.length < 20) out.ids.push(id);
+		});
+		return out;
+	}
+	// the known awards of these matches, "none" (0) too: {match id: mvp_rank}
+	function awardsKnown(acc, ids) {
+		var all = mxRead(), out = {};
+		ids.forEach(function (id) {
+			var entry = all[acc + ":" + id];
+			if (entry && entry[3] !== null && entry[3] !== undefined) out[id] = entry[3];
+		});
+		return out;
+	}
+
 	// the items, numbers and awards of these matches from deadlock-api, saved
-	function askBuilds(acc, want) {
+	function askBuilds(acc, want, strict) {
 		var base = "/v1/matches/metadata?match_ids=" + want.join(",") +
 			"&include_player_items=true&include_player_info=true&include_info=false" +
 			"&account_ids=" + acc + "&only_filtered_players=true";
@@ -1020,6 +1074,9 @@ var DLRPV = (function () {
 		// as an error (with the seconds left), which retries after the cooldown instead of marking the matches empty.
 		return api(base + "&include_player_stats=true").catch(function (err) {
 			return /429|cooldown/.test(String(err)) ? Promise.reject(err) : api(base);
+		}).catch(function (err) {
+			// (the awards check: "none of these known" is an answer, so it goes on with older ones)
+			return strict && /HTTP 404/.test(String(err)) ? null : Promise.reject(err);
 		}).then(function (list) {
 			var all = mxRead(), changed = {}, now = Math.round(Date.now() / 1000);
 			function entryOf(key) {
@@ -1046,20 +1103,22 @@ var DLRPV = (function () {
 			want.forEach(function (id) {
 				var key = acc + ":" + id, entry = changed[key] || all[key];
 				// (saved before awards were, and not in this answer: none, not asked again)
-				if (entry && entry[1] && entry[3] === null) entryOf(key)[3] = 0;
+				if (list && entry && entry[1] && entry[3] === null) entryOf(key)[3] = 0;
 				// (every asked match that still has no numbers: asked again later, after a growing pause)
 				if (entry && entry[2]) { delete tries[key]; return; }
 				tries[key] = [Date.now(), Math.min(((tries[key] || [0, 0])[1] || 0) + 1, STAT_BACKOFF.length)];
 			});
 			mxSave(changed);
 			var trs = Object.keys(tries);
-			if (trs.length > 600) trs.slice(0, trs.length - 600).forEach(function (key) { delete tries[key]; });
+			// (as many as matches are kept: the awards check goes through all of them)
+			if (trs.length > MX_MAX) trs.slice(0, trs.length - MX_MAX).forEach(function (key) { delete tries[key]; });
 			DLRPage.write(BSTATS_TRY_KEY, { m: tries });
 		});
 	}
 	// the items of up to 20 matches: saved ones at once, the rest asked for. A match another job is asking for right
 	// now is waited for, not asked again; a failed ask is forgotten
-	function builds(acc, ids) {
+	// strict (the awards check): a failed request is an error even when every match has saved items
+	function builds(acc, ids, strict) {
 		var all = mxRead(), tries = (DLRPage.read(BSTATS_TRY_KEY, 7 * DAYMS) || {}).m || {}, want = [], waits = [];
 		ids.forEach(function (id) {
 			var key = acc + ":" + id, entry = all[key];
@@ -1070,7 +1129,7 @@ var DLRPV = (function () {
 		});
 		want = want.slice(0, 20);
 		if (want.length) {
-			var ask = askBuilds(acc, want), over = function () {
+			var ask = askBuilds(acc, want, strict), over = function () {
 				want.forEach(function (id) { delete asking[acc + ":" + id]; });
 			};
 			want.forEach(function (id) { asking[acc + ":" + id] = ask; });
@@ -1080,7 +1139,7 @@ var DLRPV = (function () {
 		return Promise.all(waits).then(function () { return cachedBuilds(acc, ids); }, function (err) {
 			// transient trouble (cooldown, network): what is kept goes out, and the game hears that the rest failed
 			var out = cachedBuilds(acc, ids);
-			if (Object.keys(out).length >= ids.length) return out;
+			if (!strict && Object.keys(out).length >= ids.length) return out;
 			return Promise.reject(err);
 		});
 	}
@@ -1778,7 +1837,7 @@ var DLRPV = (function () {
 	// (counted modes; loaded = scoreboard kept with teams, sbGames). van 1 "Vanilla only": every game-only row; loaded =
 	// its K/D/A is known (withKda, M.nat 2), not loaded = the rows the list shows (M.nat 1)
 	function vanCounts(acc, mh, sb, kda, filter) {
-		var filters = { hero: filter.hero, mode: filter.mode, res: filter.res, season: filter.season, day: filter.day };
+		var filters = { hero: filter.hero, mode: filter.mode, res: filter.res, awards: filter.awards, season: filter.season, day: filter.day };
 		if (filter.van === 2) {
 			var games = sbGames(acc, mh, sb), cantTeams = games.cant ? matches(games.cant, filters).length : 0,
 				teamCounts = [matches(games.map(function (entry) { return entry[0]; }).filter(counted), filters).length,
@@ -2678,7 +2737,7 @@ var DLRPV = (function () {
 
 	return { M: M, rankPoints: rankPoints, heroPoints: heroPoints, rankedFix: rankedFix, isPlace: isPlace, deltaOf: deltaOf, history: history,
 		rankHistory: rankHistory, matches: matches, streaks: streaks, row: row, summary: summary, builds: builds,
-		cachedBuilds: cachedBuilds, matchStats: matchStats, awards: awards, shortBuilds: shortBuilds, timeline: timeline, mateIds: mateIds, partyOf: partyOf, heroRows: heroRows, matchRows: matchRows, mateRows: mateRows, heroStats: heroStats,
+		cachedBuilds: cachedBuilds, matchStats: matchStats, awards: awards, awardTodo: awardTodo, awardsKnown: awardsKnown, matchAwards: matchAwards, shortBuilds: shortBuilds, timeline: timeline, mateIds: mateIds, partyOf: partyOf, heroRows: heroRows, matchRows: matchRows, mateRows: mateRows, heroStats: heroStats,
 		stats: stats, deathModel: deathModel, withKda: withKda, sbGames: sbGames, needTeams: needTeams,
 			vanCounts: vanCounts, setNl: setNl, keptFirst: keptFirst, best: best, rankPoints: rankPoints, itemStats: itemStats, mates: mates, mateRanks: mateRanks, mateNames: mateNames,
 			mateHeroes: mateHeroes, sortMatches: sortMatches, fillStats: fillStats, counted: counted,
