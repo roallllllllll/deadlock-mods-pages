@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=441e26e14f"></script><script src="playstyle.js?v=55207912e3"></script><script src="pvdata.js?v=252504cb36"></script><script>
+<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=4f01de4635"></script><script src="playstyle.js?v=55207912e3"></script><script src="pvdata.js?v=dadd9a727b"></script><script>
 // Bridge page of the Deadlock rank mod, opened by the game in a hidden HTML panel (the game's HTML panels only open
 // http(s) pages, so it is hosted on GitHub Pages):
 //   bridge.html#job=<profile|ranks|allbadges|party>&p=<title prefix>&q=<request id>
@@ -226,6 +226,15 @@ Job.prototype.sendMap = function (kind, map, fin) {
 	parts.forEach(function (chunk, i) { self.send({ k: kind, d: chunk }, fin && i === parts.length - 1 ? 1 : 0); });
 };
 
+// the items of matches: the short form (kind "bx", pvdata.js shortBuilds: with each match's award) to a mod build that
+// asks for it (sh=1), else match id -> item ids (kind "b"), which older builds read
+function sendBuilds(job, sh, acc, ids, byMatch, fin) {
+	if (!sh) return job.sendMap("b", byMatch, fin);
+	var parts = DLRPV.shortBuilds(byMatch, DLRPV.awards(acc, ids), MAX_MESSAGE - 120);
+	if (!parts.length && fin) job.send({ k: "done" }, 1);
+	parts.forEach(function (part, i) { job.send({ k: "bx", d: part }, fin && i === parts.length - 1 ? 1 : 0); });
+}
+
 // splits a list into messages of kind k: { k, i: index of the first item, d: items, ...extra }; fin marks the last one
 Job.prototype.sendList = function (kind, list, fin, extra) {
 	var self = this, parts = [], part = [], size = 0, start = 0, starts = [0];
@@ -269,9 +278,7 @@ function get(path, family) {
 			var secs = 0;
 			try { secs = Number(res.headers.get("retry-after")); } catch (e) { secs = 0; }
 			if (!(secs > 0)) secs = 60;
-			try {
-				localStorage.setItem(COOLDOWN_PREFIX + family, JSON.stringify(Date.now() + Math.min(secs, 3600) * 1000));
-			} catch (e) { }
+			DLRPage.put(COOLDOWN_PREFIX + family, JSON.stringify(Date.now() + Math.min(secs, 3600) * 1000));
 		}
 		return res.status >= 200 && res.status < 300 ? res.data : Promise.reject("HTTP " + res.status);
 	}, function (err) {
@@ -290,7 +297,7 @@ function metrics() {
 	} catch (e) { }
 	return get("/v1/analytics/player-stats/metrics", "analytics").then(function (metrics) {
 		var keep = { accuracy: metrics.accuracy, crit_shot_rate: metrics.crit_shot_rate };
-		try { localStorage.setItem(key, JSON.stringify({ t: Date.now(), d: keep })); } catch (e) { }
+		DLRPage.put(key, JSON.stringify({ t: Date.now(), d: keep }));
 		return keep;
 	}, function () { return null; });
 }
@@ -345,7 +352,7 @@ function stored(acc) {
 
 function store(acc, entry) {
 	entry.at = Date.now();
-	try { localStorage.setItem(STORE_PREFIX + acc, JSON.stringify(entry)); } catch (x) { }
+	DLRPage.put(STORE_PREFIX + acc, JSON.stringify(entry));
 }
 
 // rank badges (tier * 10 + subrank, 0 = no rank) are kept the same way: account -> [badge, time looked up, 1 when
@@ -388,9 +395,7 @@ function storedBadge(acc) {
 
 // [badge, time, old season, win streak]
 function storeBadge(acc, badge, old, streak) {
-	try {
-		localStorage.setItem(BADGE_PREFIX + acc, JSON.stringify([badge, Date.now(), old ? 1 : 0, streak || 0]));
-	} catch (x) { }
+	DLRPage.put(BADGE_PREFIX + acc, JSON.stringify([badge, Date.now(), old ? 1 : 0, streak || 0]));
 }
 
 // every key of the browser storage that starts with prefix, without the prefix
@@ -429,7 +434,7 @@ function storeHistory(acc, points) {
 				.slice(0, others.length - HISTORY_MAX + 1)
 				.forEach(function (pair) { localStorage.removeItem(HISTORY_PREFIX + pair[0]); });
 		}
-		localStorage.setItem(HISTORY_PREFIX + acc, JSON.stringify({ at: Date.now(), p: points }));
+		DLRPage.put(HISTORY_PREFIX + acc, JSON.stringify({ at: Date.now(), p: points }));
 	} catch (x) { }
 }
 
@@ -487,7 +492,7 @@ function readKept(key, ttl) {
 }
 
 function keepValue(key, value) {
-	try { localStorage.setItem(key, JSON.stringify({ at: Date.now(), v: value })); } catch (x) { }
+	DLRPage.put(key, JSON.stringify({ at: Date.now(), v: value }));
 }
 
 function board(region, id) {
@@ -745,7 +750,7 @@ function partyMates(acc) {
 		if (cached && Date.now() - cached.at < PH_KEEP_MS && Array.isArray(cached.m)) return Promise.resolve(cached.m);
 	} catch (x) { }
 	function keep(mates) {
-		try { localStorage.setItem(PH_PREFIX + acc, JSON.stringify({ at: Date.now(), m: mates })); } catch (x) { }
+		DLRPage.put(PH_PREFIX + acc, JSON.stringify({ at: Date.now(), m: mates }));
 		return mates;
 	}
 	function ids(list, counts) {
@@ -796,7 +801,7 @@ function clearSaved() {
 	var cleared = 0;
 	try { if (localStorage.getItem(SB_KEY) !== null) cleared++; localStorage.removeItem(SB_KEY); } catch (x) { }
 	try { localStorage.removeItem(KDA_KEY); } catch (x) { }
-	try { localStorage.setItem(SBCLR_KEY, String(Date.now())); } catch (x) { }
+	DLRPage.put(SBCLR_KEY, String(Date.now()));
 	return cleared;
 }
 // build 120: when the saved scoreboards were last cleared (ms, 0 never). Each screen of the game gets it with the
@@ -1216,7 +1221,7 @@ var jobs = {
 					}
 					function sendKept() {
 						var kept = DLRPV.cachedBuilds(acc, bids), mst = DLRPV.matchStats(acc, bids);
-						if (Object.keys(kept).length) job.sendMap("b", kept, 0);
+						sendBuilds(job, P.get("sh") === "1", acc, bids, kept, 0);
 						if (Object.keys(mst).length) job.sendMap("bs", mst, 0);
 						finish();
 					}
@@ -1226,7 +1231,7 @@ var jobs = {
 					DLRPV.builds(acc, bids).then(function (out) {
 						if (done) return;
 						var mst = DLRPV.matchStats(acc, bids);
-						job.sendMap("b", out, 0);
+						sendBuilds(job, P.get("sh") === "1", acc, bids, out, 0);
 						if (Object.keys(mst).length) job.sendMap("bs", mst, 0);
 						finish();
 					}, function () {
@@ -1249,13 +1254,13 @@ var jobs = {
 			DLRPV.builds(acc, ids).then(function (out) {
 				// (each match's [hero damage, objective damage, healing] go in a message of their own, kind "bs")
 				var stats = DLRPV.matchStats(acc, ids), has = Object.keys(stats).length > 0;
-				job.sendMap("b", out, !has);
+				sendBuilds(job, P.get("sh") === "1", acc, ids, out, !has);
 				if (has) job.sendMap("bs", stats, 1);
 			}, function (err) {
 				// (the request failed, e.g. deadlock-api's cooldown: what is kept still goes out, then the error, which the
 				// game answers with a retry later rather than with empty builds)
 				var kept = DLRPV.cachedBuilds(acc, ids), stats = DLRPV.matchStats(acc, ids);
-				if (Object.keys(kept).length) job.sendMap("b", kept, 0);
+				sendBuilds(job, P.get("sh") === "1", acc, ids, kept, 0);
 				if (Object.keys(stats).length) job.sendMap("bs", stats, 0);
 				fail(err);
 			});
@@ -1550,8 +1555,10 @@ var jobs = {
 		// (build 136: and checked objects: rk, the last Ranked page reading, and hr, account -> when the All matches
 		// list was last read to its end; later pg and vp too, see cfgObj. Before, such objects were dropped here)
 		["rk", "hr", "pg", "vp"].forEach(function (key) { var obj = cfgObj(key, cfg[key]); if (obj) kept[key] = obj; });
-		try { localStorage.setItem(CFG_KEY, JSON.stringify({ at: Date.now(), c: kept })); } catch (x) { }
-		job.send({ k: "cfg", d: kept, clr: storedClr() }, 1);
+		var msg = { k: "cfg", d: kept, clr: storedClr() };
+		// (ns: not saved, also after making room: the settings page says so; older mod builds don't read it)
+		if (!DLRPage.put(CFG_KEY, JSON.stringify({ at: Date.now(), c: kept }))) msg.ns = 1;
+		job.send(msg, 1);
 	},
 
 	// Steam friends grouped per team of a match (f / e: the two teams' accounts), for the party markers. The same
@@ -1581,9 +1588,7 @@ var jobs = {
 				if (!profiles && !hist.n) return job.send({ k: "e", e: ferr || "no answer" }, 1);
 				var groups = friendGroups(profiles || [], sides, hist.e);
 				// (kept only when both stages answered: a failed one is asked again next time)
-				if (profiles && !hist.f) try {
-					localStorage.setItem(key, JSON.stringify({ at: Date.now(), g: groups }));
-				} catch (x) { }
+				if (profiles && !hist.f) DLRPage.put(key, JSON.stringify({ at: Date.now(), g: groups }));
 				job.send({ k: "party", d: groups, st: 2, ph: hist.e.length, pn: hist.n, pf: hist.f, pd: hist.d }, 1);
 			});
 	},

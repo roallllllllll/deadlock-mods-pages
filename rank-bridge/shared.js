@@ -34,8 +34,56 @@ var DLRPage = (function () {
 	function load(key) {
 		try { return JSON.parse(localStorage.getItem(key) || "null"); } catch (e) { return null; }
 	}
+
+	// ---------- a full storage ----------
+	// Saved deadlock-api answers, and what is worked out from them: the only entries that may be deleted to make room.
+	// Every other key stays, unknown ones too (NOTES.md "Loading and saved answers" lists all of them). A new key is
+	// kept until it is added here.
+	var DOWNLOADABLE = ["dlr_player_", "dlr_badge_", "dlr_rh_", "dlr_metrics", "dlr_lb", "dlr_region", "dlr_party",
+		"dlr_ph", "dlr_seasons", "dlr_heroes_", "dlr_hp2_", "dlr_ps_", "dlr_pv_mh", "dlr_pv_builds", "dlr_pv_bstats",
+		"dlr_pv_mx", "dlr_pv_tl", "dlr_pv_rec_", "dlr_pv_is_", "dlr_pv_items_", "dlr_pv_hs_", "dlr_pv_vr", "dlr_pv_xh",
+		"dlr_pv_xm_", "dlr_pv_xt_", "dlr_pv_names", "dlr_pv_fr_", "dlr_pv_mt", "dlr_pv_spe", "dlr_pv_pm"];
+	// room is made at most once a ROOM_MS; an entry that can't be downloaded again always tries
+	var ROOM_MS = 60 * 1000, madeRoom = 0;
+
+	function downloadable(key) {
+		return DOWNLOADABLE.some(function (prefix) { return String(key).indexOf(prefix) === 0; });
+	}
+
+	// the deletable keys but skip, the ones saved the longest ago first ({at}, {t}, or [badge, time, ..])
+	function spare(skip) {
+		var all = [];
+		try {
+			for (var i = 0; i < localStorage.length; i++) {
+				var key = localStorage.key(i);
+				if (key && key !== skip && downloadable(key)) all.push([key, 0]);
+			}
+		} catch (e) { }
+		all.forEach(function (pair) {
+			var v = load(pair[0]);
+			// (an array has a method called at)
+			pair[1] = Number(Array.isArray(v) ? v[1] : v && (v.at || v.t)) || 0;
+		});
+		return all.sort(function (a, b) { return a[1] - b[1]; }).map(function (pair) { return pair[0]; });
+	}
+
+	// stores text under key; a full storage is given room and tried again. False: not saved
+	function put(key, text) {
+		function set() {
+			try { localStorage.setItem(key, text); return true; } catch (e) { return false; }
+		}
+		if (set()) return true;
+		if (downloadable(key) && Date.now() - madeRoom < ROOM_MS) return false;
+		madeRoom = Date.now();
+		return spare(key).some(function (old) {
+			try { localStorage.removeItem(old); } catch (e) { }
+			return set();
+		});
+	}
 	function save(key, value) {
-		try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { }
+		var text;
+		try { text = JSON.stringify(value); } catch (e) { return false; }
+		return put(key, text);
 	}
 
 	// A kept entry ({..., at: ms}) younger than ttl (default 60 days), else null.
@@ -45,7 +93,7 @@ var DLRPage = (function () {
 	}
 	function write(key, value) {
 		value.at = Date.now();
-		save(key, value);
+		return save(key, value);
 	}
 
 	// ---------- deadlock-api ----------
@@ -444,6 +492,7 @@ var DLRPage = (function () {
 	return {
 		aimMeasured: aimMeasured,
 		partyLike: partyLike, MATE_MIN: MATE_MIN,
+		put: put, downloadable: downloadable,
 		params: params, tell: tell, esc: esc, read: read, write: write, get: get, apiFetch: apiFetch,
 		MAX_TIER: MAX_TIER, COLORS: COLORS, ROMAN: ROMAN, split: split, range: range, progress: progress, curve: curve,
 		seasons: seasons, loadSeasons: loadSeasons, seasonAt: seasonAt, RANK_BASE: RANK_BASE, winPts: winPts,
