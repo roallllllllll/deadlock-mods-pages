@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=b2ab8a0c5a"></script><script src="playstyle.js?v=55207912e3"></script><script src="pvdata.js?v=904c7af3f4"></script><script>
+<!doctype html><meta charset="utf-8"><title>Deadlock rank mod bridge</title><script src="shared.js?v=b2ab8a0c5a"></script><script src="playstyle.js?v=55207912e3"></script><script src="pvdata.js?v=da371cb648"></script><script>
 // Bridge page of the Deadlock rank mod, opened by the game in a hidden HTML panel (the game's HTML panels only open
 // http(s) pages, so it is hosted on GitHub Pages):
 //   bridge.html#job=<profile|ranks|allbadges|party>&p=<title prefix>&q=<request id>
@@ -1135,7 +1135,7 @@ var jobs = {
 			var noNat = P.get("nonat") === "1", two = P.get("two") === "1";
 			// (mate=<account>&mside=with|vs: only the matches with that player)
 			var mateId = Number(P.get("mate")) || 0;
-			(mateId ? DLRPV.mateIds(acc, mateId, P.get("mside") === "vs" ? "vs" : "with", sbKept()) : Promise.resolve(null)).then(function (ids) {
+			(mateId ? DLRPV.mateIds(acc, mateId, P.get("mside") === "vs" ? "vs" : "with", sbKept(), true) : Promise.resolve(null)).then(function (ids) {
 				if (ids) filter.ids = ids;
 				return DLRPV.history(acc, P.get("wait") === "1");
 			}).catch(function (err) {

@@ -2017,9 +2017,11 @@ var DLRPV = (function () {
 
 	var SP_EMPTY = "dlr_pv_spe2_", SP_EMPTY_MS = 3 * DAYMS;
 	// the matches with one player: {match id: 1}; "with" = on this player's team (deadlock-api's party list, the same team
-	// list when that one is empty, as Teammates), plus kept scoreboards of game-only matches
-	function mateIds(acc, mate, side, sb) {
-		var base = "/v1/players/" + acc + (side === "with" ? "/mate-stats?" : "/enemy-stats?") + "min_matches_played=1";
+	// list when that one is empty, as Teammates), plus kept scoreboards of game-only matches. brawl: Street Brawl too
+	// (deadlock-api leaves it out unless asked); the match list's filter asks for it, the drawer's numbers (mateRows) don't
+	function mateIds(acc, mate, side, sb, brawl) {
+		var base = "/v1/players/" + acc + (side === "with" ? "/mate-stats?" : "/enemy-stats?") + "min_matches_played=1" +
+			(brawl ? "&game_mode=normal,street_brawl" : "");
 		var find = function (list) {
 			return (list || []).filter(function (row) { return Number(side === "with" ? row.mate_id : row.enemy_id) === mate; })[0];
 		};
