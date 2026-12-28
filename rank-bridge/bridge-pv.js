@@ -569,6 +569,7 @@ function kfPass(job, out, live, full) {
 }
 
 function keepFirst(state) {
+	savedState = state;
 	DLRPV.keptFirst(state);
 	DLRStyle.keptFirst(state);
 }
@@ -586,7 +587,8 @@ function kfRun(job) {
 	var state = { stale: 0 }, saved = [], fresh = [];
 	keepFirst(state);
 	kfPass(job, saved, true, false).then(function () {
-		keepFirst(null);
+		// (only while this is still the job: a later one has set its own)
+		if (current === job) keepFirst(null);
 		if (!state.stale || failedPass(saved)) return job.done();
 		job.send({ k: "kf" }, 0);
 		var acc = job.P.get("acc") || "";

@@ -200,7 +200,8 @@ var DLRPage = (function () {
 	// deadlock-api itself and the mod's mirror (some providers cut Cloudflare connections after a few KB). The other
 	// route is asked when the one in front fails, and also when it has sent nothing for HEAD_START. An ask ends without
 	// an answer when both routes failed; SILENCE after its start a route that never sent anything counts as failed. Any
-	// HTTP status is an answer, with one exception: an error status of a kept mirror.
+	// HTTP status is an answer, with one exception: an error status of a kept mirror, other than 404 (deadlock-api's
+	// own "no such thing").
 
 	var DIRECT = "https://api.deadlock-api.com";
 	var MIRROR = "https://deadlock-rank-mirror.vercel.app";
@@ -261,7 +262,7 @@ var DLRPage = (function () {
 
 			function answered(lane, reply) {
 				var good = reply.status >= 200 && reply.status <= 299;
-				if (!good && lane === front && kept) {
+				if (!good && reply.status !== 404 && lane === front && kept) {
 					// the kept mirror's error: forget the mirror and go on as if it had failed; its reply is the last resort
 					drop(VIA);
 					front.spare = reply;

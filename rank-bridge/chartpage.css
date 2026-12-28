@@ -1,0 +1,4 @@
+/* The visible chart pages. The game blends their panel with "screen": black is see-through. */
+:root { overflow: hidden; background-color: black; color: white; }
+body { margin: 0; }
+svg { display: block; }

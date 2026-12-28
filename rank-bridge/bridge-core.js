@@ -41,6 +41,7 @@ function isNumber(text) { return /^\d+$/.test(text); }
 
 var MAX_MESSAGE = 1800;
 var current = null;   // the job being answered
+var savedState = null;   // the saved-answer-first state that is on (bridge-pv.js keepFirst)
 
 // Titles leave one at a time, far enough apart for the game to see each of them.
 var Outbox = (function () {
@@ -187,6 +188,8 @@ function start() {
 	var job = new Job(new URLSearchParams(text));
 	if (current && current.prefix === job.prefix && current.req === job.req) return;
 	current = job;
+	// an earlier job still running on saved answers (kfRun) must not lend that to this one (2.00 task 6.8)
+	if (savedState) keepFirst(null);
 	// messages still waiting from the previous job are of no use any more
 	Outbox.filter(function (entry) { return entry.job === job; });
 	// "ACK<prefix><req>" tells the mod the page has the job, so it waits past its 12 s "unreachable" check for a slow

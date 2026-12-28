@@ -616,13 +616,15 @@ function streakType(row) {
 }
 
 // (1.98 rebuild 31, user 2026-12-18: the win streak of the match type being played) wins in a row up to the newest match
-// of each type: [ranked, unranked, Street Brawl]. (rebuild 34: deadlock-api's history can miss matches, so the game's own
+// of each type: [ranked, unranked, Street Brawl, all of them together (shown outside a match)]. (rebuild 34: deadlock-api's history can miss matches, so the game's own
 // rows kept for the player are joined in first; Not Scored rows stay out)
 function streakRows(acc, all) {
 	var M = DLRPV.M;
 	var rows = DLRPV.withNatives(acc, all).slice().sort(function (a, b) { return b[M.t] - a[M.t]; });
-	return [0, 1, 2].map(function (type) {
-		var own = rows.filter(function (row) { return streakType(row) === type; });
+	return [0, 1, 2, -1].map(function (type) {
+		var own = rows.filter(function (row) {
+			return type < 0 ? streakType(row) >= 0 : streakType(row) === type;
+		});
 		var lost = own.findIndex(function (row) { return !row[M.win]; });
 		return Math.min(99, lost < 0 ? own.length : lost);
 	});

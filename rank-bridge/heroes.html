@@ -1,172 +1,226 @@
-<!doctype html><meta charset="utf-8"><title>Deadlock rank mod: heroes and teammates</title>
-<style>
-html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background: #000; color: #fff; font-family: Radiance, "Segoe UI", sans-serif; }
-svg { display: block; }
-</style>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Heroes and teammates chart</title>
+<link rel="stylesheet" href="chartpage.css?v=1773766d69">
+</head>
 <body>
-<script src="shared.js?v=2d8727514e"></script>
+<script src="shared.js?v=eda3d07835"></script>
+<script src="chartpage.js?v=d95645a911"></script>
 <script>
-// Heroes and teammates of the old profile page. 1.95 rebuild 6: own code, the game's colors.
-// Job in the hash (shared.js params):
-//   acc   account id                         p, q  title prefix, job id (DLRPage.tell)
-//   lang  game language (hero names)         h, m, g  "Heroes", "Teammates", "Games" in that language
-// Two columns of up to 5 rows: the most played heroes (games, win rate, KDA) and the people played with most in a
-// party (games and win rate together). Title back: ready, empty (neither list has a row) or error.
-var job = 0;
+// The old profile page's two lists: the 5 most played heroes (games, win rate, KDA) and the 5 people played with most
+// in a party (games and win rate together).
+// Job in the hash: acc, p, q (title prefix, job id), lang (game language, for hero names), h, m, g (the words
+// "Heroes", "Teammates", "Games" in it). Title back: ready, empty (neither list has a row) or error.
+(function () {
+"use strict";
 
-var ROWS = 5;
-var KEEP_HEROES = 7 * 24 * 3600 * 1000, KEEP_PLAYER = 30 * 60 * 1000;
-var MATES_MIN = 5;       // plain same-team fallback: only people met this often
-var CREAM = "#ffefd7", SOFT = "#c4c9d0", WIN = "#6ee8a8", LOSS = "#ff8a8a";
-var FONT = "Radiance, Segoe UI, sans-serif";
+var PLACES = 5;
+var HOUR = 3600 * 1000;
+var MET_OFTEN = 5;   // without party data: only people on the same team this often
+var IVORY = "#ffefd7", GREY = "#c4c9d0";
 
-// ---------- data ----------
+// ----- what deadlock-api says -----
 
-// hero id -> [name, small icon url], in the game's language; English when that language fails
-function heroIndex(lang) {
-	var key = "dlr_heroes_" + lang, hit = DLRPage.read(key, KEEP_HEROES);
-	if (hit) return Promise.resolve(hit.m);
-	return DLRPage.get("/v1/assets/heroes?language=" + encodeURIComponent(lang) + "&only_active=true").then(function (list) {
-		var m = {};
-		(list || []).forEach(function (h) {
-			var pic = h.images || {};
-			m[h.id] = [h.name || "", pic.icon_image_small_webp || pic.icon_image_small || ""];
-		});
-		DLRPage.write(key, { m: m });
-		return m;
-	}, function () {
-		return lang === "english" ? {} : heroIndex("english");
+function busiest(entries) {
+	var played = (entries || []).filter(function (entry) { return entry.matches_played > 0; });
+	played.sort(function (one, other) { return other.matches_played - one.matches_played; });
+	return played.slice(0, PLACES);
+}
+
+// a then() step: saves the value under key as {field: value} and passes it on
+function keeping(key, field) {
+	return function (value) {
+		var saved = {};
+		saved[field] = value;
+		DLRPage.write(key, saved);
+		return value;
+	};
+}
+
+function portrait(images) {
+	return ["icon_image_small_webp", "icon_image_small"].map(function (kind) { return images && images[kind]; }).find(Boolean) || "";
+}
+
+function bookOf(answer) {
+	return Object.fromEntries((answer || []).map(function (hero) {
+		return [hero.id, [hero.name || "", portrait(hero.images)]];
+	}));
+}
+
+// {hero id: [name, small picture]} in a language, else in English, else nothing
+function heroBook(language) {
+	var key = "dlr_heroes_" + language;
+	var saved = DLRPage.read(key, 7 * 24 * HOUR);
+	if (saved) return Promise.resolve(saved.m);
+	var query = "?language=" + encodeURIComponent(language) + "&only_active=true";
+	return DLRPage.get("/v1/assets/heroes" + query).then(bookOf).then(keeping(key, "m"), function () {
+		return language === "english" ? {} : heroBook("english");
 	});
 }
 
-function mostPlayed(list) {
-	return (list || []).filter(function (x) { return x.matches_played > 0; })
-		.sort(function (a, b) { return b.matches_played - a.matches_played; })
-		.slice(0, ROWS);
-}
-
-// [[hero id, games, wins, kills, deaths, assists], ...]
-function topHeroes(acc) {
-	return DLRPage.get("/v1/players/hero-stats?account_ids=" + acc + "&game_mode=normal").then(function (list) {
-		return mostPlayed(list).map(function (h) {
-			return [h.hero_id, h.matches_played, h.wins || 0, h.kills || 0, h.deaths || 0, h.assists || 0];
+// rows [hero id, games, wins, kills, deaths, assists]
+function heroRows(account) {
+	var path = "/v1/players/hero-stats?account_ids=" + account + "&game_mode=normal";
+	return DLRPage.get(path).then(function (answer) {
+		return busiest(answer).map(function (hero) {
+			var sums = ["wins", "kills", "deaths", "assists"].map(function (field) { return hero[field] || 0; });
+			return [hero.hero_id, hero.matches_played].concat(sums);
 		});
 	});
 }
 
-// [[account, games, wins, name, avatar url], ...]. deadlock-api lacks the party flag on some accounts' matches
-// (same_party=true answers []): then everyone met on the same team MATES_MIN+ times (as pvdata.js loadMates).
-function topMates(acc) {
-	var base = "/v1/players/" + acc + "/mate-stats?";
-	return DLRPage.get(base + "same_party=true&min_matches_played=2").then(function (list) {
-		return list && list.length ? list : DLRPage.get(base + "min_matches_played=" + MATES_MIN);
-	}).then(function (list) {
-		var top = mostPlayed((list || []).filter(function (x) { return x.mate_id; }));
-		if (!top.length) return [];
-		function rows(byId) {
-			return top.map(function (x) {
-				var p = byId[x.mate_id] || {};
-				return [x.mate_id, x.matches_played, x.wins || 0, p.personaname || String(x.mate_id), p.avatar || ""];
+// deadlock-api has no party flag for some accounts (its party list is then empty): everyone often on the same team
+// stands in, as pvdata.js does
+function mateStats(account) {
+	var base = "/v1/players/" + account + "/mate-stats?";
+	return DLRPage.get(base + "same_party=true&min_matches_played=2").then(function (party) {
+		if (party && party.length) return party;
+		return DLRPage.get(base + "min_matches_played=" + MET_OFTEN);
+	});
+}
+
+// rows [account, games, wins, Steam name or "", avatar url or ""]; no list when its stats can't be had
+function mateRows(account) {
+	return mateStats(account).then(function (answer) {
+		var chosen = busiest((answer || []).filter(function (entry) { return entry.mate_id; }));
+		if (!chosen.length) return [];
+		var ids = chosen.map(function (entry) { return entry.mate_id; });
+		return DLRPage.get("/v1/players/steam?account_ids=" + ids.join(",")).catch(function () { return []; }).then(function (steam) {
+			var profiles = new Map((steam || []).map(function (profile) { return [profile.account_id, profile]; }));
+			return chosen.map(function (met) {
+				var found = profiles.get(met.mate_id);
+				var face = found ? [found.personaname || "", found.avatar || ""] : ["", ""];
+				return [met.mate_id, met.matches_played, met.wins || 0].concat(face);
 			});
-		}
-		var ids = top.map(function (x) { return x.mate_id; }).join(",");
-		return DLRPage.get("/v1/players/steam?account_ids=" + ids).then(function (profiles) {
-			var byId = {};
-			(profiles || []).forEach(function (p) { byId[p.account_id] = p; });
-			return rows(byId);
-		}, function () { return rows({}); });
-	}, function () { return []; });
+		});
+	}).catch(function () { return []; });
 }
 
-// { heroes, mates }, kept half an hour
-function load(acc) {
-	var key = "dlr_hp2_" + acc, hit = DLRPage.read(key, KEEP_PLAYER);
-	if (hit) return Promise.resolve(hit.d);
-	return Promise.all([topHeroes(acc), topMates(acc)]).then(function (r) {
-		var d = { heroes: r[0], mates: r[1] };
-		DLRPage.write(key, { d: d });
-		return d;
-	});
+// { heroes, mates }, saved for half an hour
+function lists(account) {
+	var key = "dlr_hp2_" + account;
+	var saved = DLRPage.read(key, HOUR / 2);
+	if (saved) return Promise.resolve(saved.d);
+	return Promise.all([heroRows(account), mateRows(account)]).then(function (both) {
+		return { heroes: both[0], mates: both[1] };
+	}).then(keeping(key, "d"));
 }
 
-// ---------- drawing ----------
-
-function tag(name, attrs, body) {
-	var s = "<" + name;
-	Object.keys(attrs).forEach(function (k) { s += " " + k + '="' + attrs[k] + '"'; });
-	return body === undefined ? s + "/>" : s + ">" + body + "</" + name + ">";
+// (2.00 task 6.26) Steam's name, else the one the mod's other pages kept (pvdata.js, "dlr_pv_names"), else "Unknown".
+// Answers saved by the earlier page hold the account number where Steam gave no name.
+function nameFor(account, given) {
+	if (given && given !== String(account)) return given;
+	var kept = DLRPage.read("dlr_pv_names", 365 * 24 * HOUR);
+	var pair = kept && kept.m && kept.m[account];
+	return pair ? pair[0] : "Unknown";
 }
 
-function rateColor(rate) {
-	return rate >= 0.55 ? WIN : rate <= 0.45 ? LOSS : CREAM;
+// ----- the drawing -----
+
+var TOP = 18;                  // height of the column titles
+var FROM_RIGHT = { games: 150, rate: 92, bar: 84, note: 4 };
+var BAR = 40;
+
+// cut to about `width` pixels of 13px text
+function clip(words, width) {
+	var room = Math.max(4, (width / 7.2) | 0);
+	var whole = words ? String(words) : "";
+	if (whole.length > room) whole = whole.substr(0, room - 1).concat("…");
+	return whole;
 }
 
-// text cut to about px pixels at 13px (7.2 px a letter), "…" at the end
-function fit(text, px) {
-	text = String(text || "");
-	var room = Math.max(4, Math.floor(px / 7.2));
-	return text.length > room ? text.slice(0, room - 1) + "…" : text;
+function shade(share) {
+	if (share >= 0.55) return "#6ee8a8";
+	return share <= 0.45 ? "#ff8a8a" : IVORY;
 }
 
-function svgOf(d, names, P, W, H) {
-	var r2 = DLRPage.r2, esc = DLRPage.esc, out = [];
-	var colW = (W - 30) / 2, head = 18, rowH = Math.min(26, (H - head - 4) / ROWS), icon = Math.min(22, rowH - 3);
-	// right-aligned columns, from the column's right edge: games, win rate, then the win rate bar
-	var GAMES = 150, RATE = 92, BAR = 84, BAR_W = 40;
+var END = { "text-anchor": "end" };
 
-	function caption(x, title) {
-		out.push(tag("text", { x: x, y: 12, fill: SOFT, "font-size": 12, "font-weight": 800, "letter-spacing": 1.5 }, esc(String(title).toUpperCase())));
-		out.push(tag("text", { x: r2(x + colW - GAMES), y: 12, fill: SOFT, "font-size": 11, "font-weight": 700, "text-anchor": "end" },
-			esc(String(P.get("g") || "Games").toUpperCase())));
-		out.push(tag("text", { x: r2(x + colW - RATE), y: 12, fill: SOFT, "font-size": 11, "font-weight": 700, "text-anchor": "end" }, "WR"));
+function heading(column, title, gamesWord) {
+	var round = DLRPage.r2, write = DLRChart.write;
+	return [
+		write(column.x, 12, 12, 800, GREY, String(title).toUpperCase(), { "letter-spacing": 1.5 }),
+		write(round(column.right - FROM_RIGHT.games), 12, 11, 700, GREY, String(gamesWord).toUpperCase(), END),
+		write(round(column.right - FROM_RIGHT.rate), 12, 11, 700, GREY, "WR", END)
+	];
+}
+
+// row: { picture, name, games, wins, note }
+function entry(column, n, row) {
+	var round = DLRPage.r2, element = DLRChart.element, write = DLRChart.write;
+	var top = TOP + n * column.pitch, middle = top + column.pitch / 2, baseline = round(middle + 4.5);
+	var share = row.games ? row.wins / row.games : 0, tint = shade(share), picture = column.picture;
+	var barLeft = round(column.right - FROM_RIGHT.bar), barTop = round(middle - 2);
+
+	function bar(width, fill, more) {
+		return element("rect", Object.assign({ x: barLeft, y: barTop, width: width, height: 4, rx: 2, fill: fill }, more));
 	}
 
-	function line(x, i, pic, name, games, wins, side) {
-		var y = head + i * rowH, mid = y + rowH / 2, base = r2(mid + 4.5), rate = games ? wins / games : 0, col = rateColor(rate);
-		if (i % 2 === 0) out.push(tag("rect", { x: x, y: r2(y), width: r2(colW), height: r2(rowH), fill: "#fff", "fill-opacity": 0.04, rx: 3 }));
-		if (pic) out.push(tag("image", { href: esc(pic), x: x + 4, y: r2(mid - icon / 2), width: r2(icon), height: r2(icon), preserveAspectRatio: "xMidYMid slice" }));
-		out.push(tag("text", { x: r2(x + icon + 10), y: base, fill: CREAM, "font-size": 13, "font-weight": 700 }, esc(fit(name, colW - icon - 210))));
-		out.push(tag("text", { x: r2(x + colW - GAMES), y: base, fill: CREAM, "font-size": 13, "font-weight": 700, "text-anchor": "end" }, games));
-		out.push(tag("text", { x: r2(x + colW - RATE), y: base, fill: col, "font-size": 13, "font-weight": 800, "text-anchor": "end" }, Math.round(rate * 100) + "%"));
-		var bx = r2(x + colW - BAR), by = r2(mid - 2);
-		out.push(tag("rect", { x: bx, y: by, width: BAR_W, height: 4, fill: "#fff", "fill-opacity": 0.12, rx: 2 }));
-		out.push(tag("rect", { x: bx, y: by, width: r2(BAR_W * Math.min(1, rate)), height: 4, fill: col, rx: 2 }));
-		if (side) out.push(tag("text", { x: r2(x + colW - 4), y: r2(mid + 4), fill: SOFT, "font-size": 11, "font-weight": 700, "text-anchor": "end" }, esc(side)));
+	var parts = [];
+	if (n % 2 === 0) {
+		parts.push(element("rect", { x: column.x, y: round(top), width: round(column.width), height: round(column.pitch),
+			fill: "#fff", "fill-opacity": 0.04, rx: 3 }));
 	}
-
-	var left = 6, right = 24 + colW;
-	caption(left, P.get("h") || "Heroes");
-	d.heroes.forEach(function (h, i) {
-		var hero = names[h[0]] || ["#" + h[0], ""];
-		line(left, i, hero[1], hero[0], h[1], h[2], "KDA " + ((h[3] + h[5]) / Math.max(1, h[4])).toFixed(1));
-	});
-	caption(right, P.get("m") || "Teammates");
-	d.mates.forEach(function (m, i) { line(right, i, m[4], m[3], m[1], m[2], ""); });
-	if (!d.mates.length) out.push(tag("text", { x: r2(right + 6), y: r2(head + rowH / 2 + 4), fill: SOFT, "font-size": 13, "font-weight": 700 }, "—"));
-	return tag("svg", { xmlns: "http://www.w3.org/2000/svg", width: W, height: H, "font-family": FONT }, out.join(""));
+	if (row.picture) {
+		parts.push(element("image", { href: DLRPage.esc(row.picture), x: column.x + 4, y: round(middle - picture / 2),
+			width: round(picture), height: round(picture), preserveAspectRatio: "xMidYMid slice" }));
+	}
+	parts.push(
+		write(round(column.x + picture + 10), baseline, 13, 700, IVORY, clip(row.name, column.width - picture - 210)),
+		write(round(column.right - FROM_RIGHT.games), baseline, 13, 700, IVORY, row.games, END),
+		write(round(column.right - FROM_RIGHT.rate), baseline, 13, 800, tint, Math.round(share * 100) + "%", END),
+		bar(BAR, "#fff", { "fill-opacity": 0.12 }),
+		bar(round(BAR * Math.min(1, share)), tint)
+	);
+	if (row.note) parts.push(write(round(column.right - FROM_RIGHT.note), round(middle + 4), 11, 700, GREY, row.note, END));
+	return parts;
 }
 
-function show(d, names, P) {
-	var W = Math.max(320, window.innerWidth || 900), H = Math.max(90, window.innerHeight || 134);
-	document.body.innerHTML = svgOf(d, names, P, W, H);
+function heroCard(book) {
+	return function (row) {
+		var id = row[0], kills = row[3], deaths = row[4], assists = row[5];
+		var known = book[id] || ["#" + id, ""];
+		var ratio = (kills + assists) / (deaths > 1 ? deaths : 1);
+		return { name: known[0], picture: known[1], games: row[1], wins: row[2], note: "KDA " + ratio.toFixed(1) };
+	};
 }
 
-function run() {
-	var P = DLRPage.params(), acc = P.get("acc") || "", mine = ++job;
-	document.body.innerHTML = "";
-	if (!/^\d+$/.test(acc)) return DLRPage.tell(P, "error");
-	Promise.all([load(acc), heroIndex(P.get("lang") || "english")]).then(function (r) {
-		if (mine !== job) return;
-		if (!r[0].heroes.length && !r[0].mates.length) return DLRPage.tell(P, "empty");
-		var redraw = function () { if (mine === job) show(r[0], r[1], P); };
-		redraw();
-		window.onresize = redraw;
-		DLRPage.tell(P, "ready");
-	}, function () {
-		if (mine === job) DLRPage.tell(P, "error");
-	});
+function mateCard(row) {
+	return { name: nameFor(row[0], row[3]), picture: row[4], games: row[1], wins: row[2] };
 }
 
-window.addEventListener("hashchange", run);
-run();
+function picture(data, book, job, width, height) {
+	var gamesWord = job.get("g") || "Games";
+	var half = (width - 30) / 2, pitch = Math.min(26, (height - TOP - 4) / PLACES);
+	function column(x, title, cards) {
+		var place = { x: x, width: half, right: x + half, pitch: pitch, picture: Math.min(22, pitch - 3) };
+		return cards.reduce(function (parts, card, n) {
+			return parts.concat(entry(place, n, card));
+		}, heading(place, title, gamesWord));
+	}
+	var right = 24 + half;
+	var parts = column(6, job.get("h") || "Heroes", data.heroes.map(heroCard(book)))
+		.concat(column(right, job.get("m") || "Teammates", data.mates.map(mateCard)));
+	if (!data.mates.length) {
+		parts.push(DLRChart.write(DLRPage.r2(right + 6), DLRPage.r2(TOP + pitch / 2 + 4), 13, 700, GREY, "—"));
+	}
+	return DLRChart.sheet({ width: width, height: height }, parts);
+}
+
+DLRChart.serve({
+	least: [320, 90],
+	assumed: [900, 134],
+	prepare: function (job, account) {
+		return Promise.all([lists(account), heroBook(job.get("lang") || "english")]).then(function (loaded) {
+			var data = loaded[0], book = loaded[1];
+			if (!data.heroes.length && !data.mates.length) return {};
+			return { paint: function (width, height) { return picture(data, book, job, width, height); } };
+		});
+	}
+});
+})();
 </script>
+</body>
+</html>

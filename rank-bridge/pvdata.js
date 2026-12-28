@@ -29,477 +29,564 @@ var DLRPV = (function () {
 	}
 
 	// ---------- match history ----------
-	// compact, newest first: [match id, hero, start, duration s, match mode, game mode, win, k, d, a, souls, last hits,
-	// denies, rank gain, badge, placement match, demotion protection used, left the match, from the game only, low
-	// priority match (deadlock-api's low_pri_pool, or the game's word for it: the mode stays 1, unranked)]
-	var M = { id: 0, hero: 1, t: 2, dur: 3, mode: 4, gmode: 5, win: 6, k: 7, d: 8, a: 9, nw: 10, lh: 11, dn: 12,
-		delta: 13, badge: 14, cal: 15, prot: 16, left: 17, nat: 18, lp: 19, ns: 20 };
-	// Naming used below: m is one such match row (read through M); gameRow is a row the game sent (see natives:
-	// [match id, hero, start, length, mode, game mode, win, souls]).
-	// the game's matches: mode 10 is a low priority match (dlr_common.js nativeMatch)
+	// One match is a short array, a history is a list of them, newest first. M: where each value sits:
+	// match id, hero, start (unix s), length (s), match mode, game mode, win, kills, deaths, assists, souls, last hits,
+	// denies, rank points won or lost, badge, placement match, demotion protection used, left the match, only the game
+	// has it, low priority (deadlock-api's low_pri_pool, or the game's word for it: the mode stays 1, unranked), and
+	// ns (the game calls it Not Scored; only rows that went through withNatives carry it).
+	// Below, m is such a row, and gameRow is a row as the game sent it (see natives below: match id, hero, start,
+	// length, mode, game mode, win, souls).
+	var M = {};
+	"id hero t dur mode gmode win k d a nw lh dn delta badge cal prot left nat lp ns".split(" ").forEach(function (name, at) {
+		M[name] = at;
+	});
+	// the game's match mode of a low priority match (dlr_common.js nativeMatch)
 	var NAT_LOWPRI = 10;
-	// Kept histories live on disk, in this browser's IndexedDB (DB_KEEP players, the ones not seen the longest go
-	// first: a few hundred kB each at most); a browser without it keeps them in localStorage as before (up to MH_KEEP
-	// within MH_BUDGET characters, the same entries the old profile.html page kept). A kept one shows at once (then the
-	// fresh one replaces it) for MH_MAX_MS; within MH_FRESH_MS it is not asked again.
+
+	// deadlock-api's name for the columns that are copied as they are, 0 when the answer lacks one
+	var COPIED = [["t", "start_time"], ["dur", "match_duration_s"], ["mode", "match_mode"], ["gmode", "game_mode"],
+		["k", "player_kills"], ["d", "player_deaths"], ["a", "player_assists"], ["nw", "net_worth"], ["lh", "last_hits"],
+		["dn", "denies"], ["badge", "ranked_display_badge"], ["cal", "ranked_calibration_match"]];
+	function apiRow(match) {
+		var cells = [match.match_id, match.hero_id];
+		COPIED.forEach(function (column) { cells[M[column[0]]] = match[column[1]] || 0; });
+		cells[M.win] = Number(match.player_team === match.match_result);
+		cells[M.delta] = typeof match.ranked_delta === "number" ? match.ranked_delta : null;
+		cells[M.prot] = Number(Boolean(match.ranked_used_demotion_protection));
+		cells[M.left] = Number(match.abandoned_time_s > 0);
+		cells[M.nat] = 0;
+		cells[M.lp] = Number(Boolean(match.low_pri_pool));
+		return cells;
+	}
+	function newestFirst(a, b) { return b[M.t] - a[M.t]; }
+	// deadlock-api's answer as rows, one a match
+	function compact(answer) {
+		var rows = new Map();
+		(answer || []).forEach(function (match) {
+			if (match && !rows.has(match.match_id)) rows.set(match.match_id, apiRow(match));
+		});
+		return Array.from(rows.values()).sort(newestFirst);
+	}
+
+	// ---------- the browser's own storage ----------
+	// every key that starts with prefix; null when the browser refuses to say
+	function keysFrom(prefix) {
+		try {
+			return Array.from({ length: localStorage.length }, function (unused, n) {
+				return localStorage.key(n) || "";
+			}).filter(function (key) { return key.startsWith(prefix); });
+		} catch (denied) {
+			return null;
+		}
+	}
+	function forget(key) {
+		try { localStorage.removeItem(key); } catch (denied) { }
+	}
+	// The player lists under prefix, without acc's own: what each takes and when it was kept. The time is read off the
+	// start of the text ({"at":...), so that long lists are not parsed. null when the storage can't be read.
+	function othersUnder(prefix, acc) {
+		var keys = keysFrom(prefix);
+		if (!keys) return null;
+		try {
+			return keys.filter(function (key) { return key !== prefix + acc; }).map(function (key) {
+				var text = localStorage.getItem(key) || "", stamp = /^\{"at":(\d+)/.exec(text);
+				return { key: key, at: Number(stamp && stamp[1]), size: text.length };
+			});
+		} catch (denied) {
+			return null;
+		}
+	}
+
+	// ---------- kept histories ----------
+	// They live in this browser's IndexedDB, for DB_KEEP players (a few hundred kB each at most; the ones kept the
+	// longest ago go first). A browser without it keeps them in localStorage: up to MH_KEEP players within MH_BUDGET
+	// characters, the same entries the old profile.html page kept. A kept list shows at once (and a fresh one replaces
+	// it) for up to MH_MAX_MS; one younger than MH_FRESH_MS is not asked for again.
 	var MH_PREFIX = "dlr_pv_mh_", MH_KEEP = 16, MH_BUDGET = 2500000, MH_FRESH_MS = 45 * 1000, MH_MAX_MS = 90 * DAYMS;
 	var DB_NAME = "dlr", DB_STORE = "mh", DB_KEEP = 400, MEM_KEEP = 4;
 
-	function compact(list) {
-		var seen = {}, out = [];
-		(list || []).forEach(function (match) {
-			if (!match || seen[match.match_id]) return;
-			seen[match.match_id] = 1;
-			out.push([match.match_id, match.hero_id, match.start_time || 0, match.match_duration_s || 0,
-				match.match_mode || 0, match.game_mode || 0, match.player_team === match.match_result ? 1 : 0,
-				match.player_kills || 0, match.player_deaths || 0, match.player_assists || 0,
-				match.net_worth || 0, match.last_hits || 0, match.denies || 0,
-				typeof match.ranked_delta === "number" ? match.ranked_delta : null,
-				match.ranked_display_badge || 0, match.ranked_calibration_match || 0,
-				match.ranked_used_demotion_protection ? 1 : 0, match.abandoned_time_s > 0 ? 1 : 0, 0, match.low_pri_pool ? 1 : 0]);
-		});
-		return out.sort(function (a, b) { return b[2] - a[2]; });
-	}
+	var Disk = (function () {
+		var factory = null, opened = null;
+		try { factory = (typeof indexedDB !== "undefined" && indexedDB) || null; } catch (denied) { }
 
-	// the other players' kept histories, oldest first: [key, time kept, size] (the time is read off the start of the
-	// text, {"at":..., so the big lists are not parsed)
-	function otherHistories(acc) {
-		var out = [];
-		try {
-			for (var i = 0; i < localStorage.length; i++) {
-				var key = localStorage.key(i);
-				if (key && key.indexOf(MH_PREFIX) === 0 && key !== MH_PREFIX + acc) {
-					var text = localStorage.getItem(key) || "", atMatch = /^\{"at":(\d+)/.exec(text);
-					out.push([key, atMatch ? Number(atMatch[1]) : 0, text.length]);
-				}
-			}
-		} catch (e) { }
-		return out.sort(function (a, b) { return a[1] - b[1]; });
-	}
-
-	// ---------- disk (IndexedDB) ----------
-	var IDB = null;
-	try { IDB = typeof indexedDB !== "undefined" && indexedDB ? indexedDB : null; } catch (e) { IDB = null; }
-	var dbWait = null;
-	// the database, or null when this browser cannot open it (then localStorage it is)
-	function db() {
-		if (!IDB) return Promise.resolve(null);
-		if (!dbWait) {
-			dbWait = new Promise(function (ok) {
-				var request;
-				try { request = IDB.open(DB_NAME, 1); } catch (e) { return ok(null); }
-				request.onupgradeneeded = function () {
-					try { request.result.createObjectStore(DB_STORE).createIndex("at", "at"); } catch (e) { }
+		function connect(done) {
+			try {
+				var opening = factory.open(DB_NAME, 1);
+				opening.onupgradeneeded = function () {
+					try { opening.result.createObjectStore(DB_STORE).createIndex("at", "at"); } catch (already) { }
 				};
-				request.onsuccess = function () { ok(request.result); };
-				request.onerror = request.onblocked = function () { ok(null); };
-			});
-			dbWait.then(function (database) { if (!database) IDB = null; });
+				opening.onsuccess = function () { done(opening.result); };
+				opening.onblocked = opening.onerror = function () { done(null); };
+			} catch (refused) { done(null); }
 		}
-		return dbWait;
-	}
-	// a request's answer (null on any failure)
-	function req(store, mode, makeRequest) {
-		return db().then(function (database) {
-			if (!database) return null;
-			return new Promise(function (ok) {
-				try {
-					var tx = database.transaction(DB_STORE, mode), request = makeRequest(tx.objectStore(DB_STORE), tx);
-					tx.oncomplete = function () { ok(request && "result" in request ? request.result : true); };
-					tx.onerror = tx.onabort = function () { ok(null); };
-				} catch (e) { ok(null); }
+		// the database; null when this browser can't open it, and it counts as absent from then on
+		function base() {
+			if (!factory) return Promise.resolve(null);
+			opened = opened || new Promise(connect).then(function (database) {
+				if (!database) factory = null;
+				return database;
 			});
-		});
-	}
-	// past DB_KEEP players, the ones kept the longest ago go
-	function diskTrim() {
-		return req(DB_STORE, "readwrite", function (store) {
-			var idx = store.index("at"), countReq = idx.count();
-			countReq.onsuccess = function () {
-				var extra = countReq.result - DB_KEEP;
-				if (extra <= 0) return;
-				var cur = idx.openKeyCursor();
-				cur.onsuccess = function () {
-					var cursor = cur.result;
-					if (!cursor || extra-- <= 0) return;
-					store.delete(cursor.primaryKey);
-					cursor.continue();
-				};
-			};
-		});
-	}
-
-	// the last few players asked for, also in memory (a profile asks for its history once per part it shows)
-	var mem = [];
-	function remember(acc, entry) {
-		mem = mem.filter(function (kept) { return kept[0] !== acc; });
-		mem.unshift([acc, entry]);
-		if (mem.length > MEM_KEEP) mem.length = MEM_KEEP;
-	}
-
-	// what this browser keeps of a player's history: { at, d } or null (too old: null too). An entry from the
-	// localStorage days moves to disk.
-	function readKept(acc) {
-		for (var i = 0; i < mem.length; i++)
-			if (mem[i][0] === acc) return Promise.resolve(Date.now() - mem[i][1].at < MH_MAX_MS ? mem[i][1] : null);
-		var old = DLRPage.read(MH_PREFIX + acc, MH_MAX_MS);
-		if (!IDB) return Promise.resolve(old);
-		return req(DB_STORE, "readonly", function (store) { return store.get(acc); }).then(function (entry) {
-			if (old && (!entry || entry.at < old.at)) {
-				entry = { at: old.at, d: old.d };
-				diskPut(acc, entry).then(function (stored) {
-					if (stored) try { localStorage.removeItem(MH_PREFIX + acc); } catch (x) { }
+			return opened;
+		}
+		// Runs work(store) in one transaction. Resolves what the request it returns found (true when it returns none),
+		// or null on any failure.
+		function transact(mode, work) {
+			return base().then(function (database) {
+				return database && new Promise(function (done) {
+					function failed() { done(null); }
+					try {
+						var transaction = database.transaction(DB_STORE, mode);
+						var request = work(transaction.objectStore(DB_STORE));
+						transaction.oncomplete = function () {
+							done(request && "result" in request ? request.result : true);
+						};
+						transaction.onabort = transaction.onerror = failed;
+					} catch (broken) { failed(); }
 				});
-			} else if (old) {
-				try { localStorage.removeItem(MH_PREFIX + acc); } catch (x) { }
+			});
+		}
+		function answered(request, use) {
+			request.onsuccess = function () { use(request.result); };
+		}
+		// past DB_KEEP players the oldest entries go
+		function trim() {
+			transact("readwrite", function (store) {
+				var byAge = store.index("at");
+				answered(byAge.count(), function (count) {
+					var surplus = count - DB_KEEP;
+					if (surplus > 0) answered(byAge.openKeyCursor(), function (cursor) {
+						if (!cursor || !surplus--) return;
+						store.delete(cursor.primaryKey);
+						cursor.continue();
+					});
+				});
+			});
+		}
+		return {
+			usable: function () { return factory !== null; },
+			get: function (acc) {
+				return transact("readonly", function (store) { return store.get(acc); });
+			},
+			put: function (acc, entry) {
+				return transact("readwrite", function (store) { store.put(entry, acc); }).then(function (stored) {
+					if (stored && Math.random() < 0.2) trim();
+					return stored;
+				});
 			}
-			if (!entry || !entry.d || Date.now() - entry.at >= MH_MAX_MS) return null;
+		};
+	})();
+
+	// the players asked for last, also in memory: a profile wants its history once per part it shows
+	var recent = new Map();
+	function remember(acc, entry) {
+		recent.delete(acc);
+		recent.set(acc, entry);
+		if (recent.size > MEM_KEEP) recent.delete(recent.keys().next().value);
+	}
+	function young(entry) { return Date.now() - entry.at < MH_MAX_MS; }
+
+	// what this browser keeps of a player's history: { at, d }, or null when there is nothing young enough. An entry
+	// left in localStorage (from before the disk, or when a disk write failed) moves to disk unless the disk's is newer.
+	function readKept(acc) {
+		var held = recent.get(acc);
+		if (held) return Promise.resolve(young(held) ? held : null);
+		var local = DLRPage.read(MH_PREFIX + acc, MH_MAX_MS);
+		if (!Disk.usable()) return Promise.resolve(local);
+		return Disk.get(acc).then(function (entry) {
+			if (local && (!entry || entry.at < local.at)) {
+				entry = { at: local.at, d: local.d };
+				Disk.put(acc, entry).then(function (stored) {
+					if (stored) forget(MH_PREFIX + acc);
+				});
+			} else if (local) forget(MH_PREFIX + acc);
+			if (!entry || !entry.d || !young(entry)) return null;
 			remember(acc, entry);
 			return entry;
 		});
 	}
 
-	function diskPut(acc, entry) {
-		return req(DB_STORE, "readwrite", function (store) { store.put(entry, acc); }).then(function (stored) {
-			if (stored && Math.random() < 0.2) diskTrim();
-			return stored;
-		});
-	}
-
-	function keepHistory(acc, list) {
-		var entry = { at: Date.now(), d: list };
-		if (IDB) {
-			remember(acc, entry);
-			return diskPut(acc, entry).then(function (stored) { if (!stored) keepLocal(acc, list); });
-		}
-		keepLocal(acc, list);
-		return Promise.resolve();
-	}
-
+	// into localStorage, after removing other players' lists (oldest first) until both limits hold
 	function keepLocal(acc, list) {
 		var text = JSON.stringify({ at: Date.now(), d: list });
-		var others = otherHistories(acc), size = text.length;
-		others.forEach(function (other) { size += other[2]; });
-		for (var i = 0; i < others.length && (others.length - i >= MH_KEEP || size > MH_BUDGET); i++) {
-			size -= others[i][2];
-			try { localStorage.removeItem(others[i][0]); } catch (e) { }
+		var others = (othersUnder(MH_PREFIX, acc) || []).sort(function (a, b) { return a.at - b.at; });
+		var total = others.reduce(function (sum, other) { return sum + other.size; }, text.length);
+		while (others.length && (others.length >= MH_KEEP || total > MH_BUDGET)) {
+			var oldest = others.shift();
+			total -= oldest.size;
+			forget(oldest.key);
 		}
 		DLRPage.put(MH_PREFIX + acc, text);
 	}
 
-	// one look-up per player at a time, shared by the jobs that want it
-	var loading = {};
-	function fetchHistory(acc) {
-		if (!loading[acc]) {
-			loading[acc] = api("/v1/players/" + acc + "/match-history", true).then(function (list) {
-				var out = compact(list);
-				keepHistory(acc, out);
-				delete loading[acc];
-				return out;
-			}, function (err) {
-				delete loading[acc];
-				return Promise.reject(err);
-			});
+	function keepHistory(acc, list) {
+		if (!Disk.usable()) {
+			keepLocal(acc, list);
+			return Promise.resolve();
 		}
-		return loading[acc];
+		var entry = { at: Date.now(), d: list };
+		remember(acc, entry);
+		return Disk.put(acc, entry).then(function (stored) {
+			if (!stored) keepLocal(acc, list);
+		});
 	}
 
-	// { d: history, stale: true when a fresher one is being looked up } (wait: wait for that one; freshMs: how old a
-	// kept one may be to count as fresh)
+	// one request per player at a time, shared by every job that wants it
+	var loading = new Map();
+	// (the same player as text or as a number)
+	function fetchHistory(acc) {
+		var who = String(acc);
+		if (loading.has(who)) return loading.get(who);
+		function settled() { loading.delete(who); }
+		var request = api("/v1/players/" + acc + "/match-history", true).then(function (answer) {
+			var rows = compact(answer);
+			keepHistory(acc, rows);
+			settled();
+			return rows;
+		}, function (err) {
+			settled();
+			return Promise.reject(err);
+		});
+		loading.set(who, request);
+		return request;
+	}
+
+	// Resolves { d: rows, stale: true when fresher ones are being fetched behind, failed: true when they couldn't be }.
+	// wait: wait for the fresh ones instead. freshMs: up to which age a kept list counts as fresh. On a saved-answer-first
+	// pass (kfState) a kept list of any age answers at once and is noted there (1.98 rebuild 8).
 	function history(acc, wait, freshMs) {
-		var kf = kfState;
+		var saved = kfState;
+		function answer(rows, stale) { return { d: rows, stale: stale }; }
 		return readKept(acc).then(function (kept) {
-			var fresh = kept && Date.now() - kept.at < (freshMs || MH_FRESH_MS);
-			// (1.98 rebuild 8, saved answer first: the first pass takes the kept history however old, and notes it)
-			if (kept && !fresh && kf) kf.stale++, kf.hist = 1;
-			if (kept && (fresh || !wait || kf)) {
-				if (!fresh) fetchHistory(acc).catch(function () { });
-				return { d: kept.d, stale: !fresh };
+			if (!kept) return fetchHistory(acc).then(function (rows) { return answer(rows, false); });
+			var fresh = Date.now() - kept.at < (freshMs || MH_FRESH_MS);
+			if (!fresh && saved) {
+				saved.stale++;
+				saved.hist = 1;
 			}
-			return fetchHistory(acc).then(function (list) { return { d: list, stale: false }; }, function (err) {
-				return kept ? { d: kept.d, stale: false, failed: true } : Promise.reject(err);
+			if (fresh || saved || !wait) {
+				if (!fresh) fetchHistory(acc).catch(function () { });
+				return answer(kept.d, !fresh);
+			}
+			return fetchHistory(acc).then(function (rows) { return answer(rows, false); }, function () {
+				return { d: kept.d, stale: false, failed: true };
 			});
 		});
 	}
 
 	// ---------- the game's own match history ----------
-	// Matches the game itself showed (its profile's recent matches, its all-matches page: from Valve's servers), sent
-	// by the mod (pv job, param nat): [match id (0: none), hero, start, length, mode, game mode, win (1 win, 0 loss, 2 not
-	// scored: 1.81), souls]. Kept per
-	// player in localStorage (NAT_MAX newest, NAT_ACCS players), they go into the history wherever deadlock-api lacks
-	// them (a match it has not got yet, or never), so a player's own matches are all there whatever deadlock-api has:
-	// with what the game tells (no kills / deaths / assists, no rank points), marked M.nat.
+	// Matches the game itself showed (the recent ones on its profile, its all-matches page: from Valve's servers), sent
+	// by the mod (pv job, param nat) as [match id (0: none), hero, start, length, mode, game mode, win (1 win, 0 loss,
+	// 2 not scored: 1.81), souls]. Kept per player in localStorage (the NAT_MAX newest of NAT_ACCS players), they fill
+	// in wherever deadlock-api lacks a match (not there yet, or never), so a player's own matches are all there
+	// whatever deadlock-api has: with what the game tells (no kills / deaths / assists, no rank points), marked M.nat.
 	var NAT_PREFIX = "dlr_pv_nat_", NAT_MAX = 3000, NAT_ACCS = 40;
+	// two starts this close (s) on one hero are one match
+	var SAME_START = 120;
+
+	// the player's kept game rows, newest first
 	function natives(acc) {
-		try {
-			var entry = JSON.parse(localStorage.getItem(NAT_PREFIX + acc) || "null");
-			return entry && Array.isArray(entry.d) ? entry.d : [];
-		} catch (x) {
-			return [];
-		}
+		var rows;
+		try { rows = JSON.parse(localStorage.getItem(NAT_PREFIX + acc)).d; } catch (nothing) { }
+		return Array.isArray(rows) ? rows : [];
 	}
+	// false when it didn't fit (a full storage makes room from downloadable answers only: no other player's matches go)
+	function putNatives(acc, rows) {
+		return DLRPage.put(NAT_PREFIX + acc, JSON.stringify({ at: Date.now(), d: rows }));
+	}
+	function isAccount(acc) { return /^\d+$/.test(String(acc)); }
+	function sameMatch(gameRow, hero, start) {
+		return gameRow[1] === hero && Math.abs(gameRow[2] - start) <= SAME_START;
+	}
+	// by id; one without an id by its hero and start
 	function natKey(gameRow) {
 		return gameRow[0] ? "i" + gameRow[0] : "t" + gameRow[2] + "h" + gameRow[1];
 	}
-	function keepNatives(acc, rows) {
-		if (!/^\d+$/.test(String(acc)) || !Array.isArray(rows)) return 0;
-		var now = Date.now() / 1000, byKey = {}, withId = {}, added = 0;
-		natives(acc).forEach(function (gameRow) {
-			byKey[natKey(gameRow)] = gameRow;
-			if (gameRow[0]) withId[gameRow[2] + "h" + gameRow[1]] = 1;
+	// a row the mod sent, as whole numbers from 0 up; null when it can't be a match
+	function cleanGameRow(sent, latest) {
+		if (!Array.isArray(sent) || sent.length < 8) return null;
+		var cells = sent.slice(0, 8).map(function (cell) { return Math.max(0, Math.round(Number(cell) || 0)); });
+		var hero = cells[1], start = cells[2];
+		if (!hero || !(start > 1500000000 && start < latest)) return null;
+		if (cells[6] !== 2) cells[6] = Math.min(cells[6], 1);
+		return cells;
+	}
+	// Puts one game row into book (natKey -> row); true when the book gained or changed a row. The profile's boxes give
+	// no id and a start rounded to the minute, the All matches page gives both (build 105): the same match is kept once,
+	// with its id, whichever came first.
+	function enter(book, gameRow) {
+		var rivals = Object.keys(book).filter(function (key) {
+			var other = book[key];
+			return !other[0] !== !gameRow[0] && sameMatch(other, gameRow[1], gameRow[2]);
 		});
-		rows.forEach(function (row) {
-			if (!Array.isArray(row) || row.length < 8) return;
-			var gameRow = row.slice(0, 8).map(function (value) { return Math.max(0, Math.round(Number(value) || 0)); });
-			if (!(gameRow[2] > 1500000000 && gameRow[2] < now + 86400) || !gameRow[1]) return;
-			gameRow[6] = gameRow[6] === 2 ? 2 : gameRow[6] ? 1 : 0;
-			var key = natKey(gameRow);
-			// (a match first seen without its id, then with it: one entry; the other way round: the one with its id)
-			if (gameRow[0] && byKey["t" + gameRow[2] + "h" + gameRow[1]]) delete byKey["t" + gameRow[2] + "h" + gameRow[1]];
-			if (!gameRow[0] && withId[gameRow[2] + "h" + gameRow[1]]) return;
-			if (gameRow[0]) withId[gameRow[2] + "h" + gameRow[1]] = 1;
-			// (build 105: the profile's boxes give no id and a start rounded to the minute; the All matches page gives
-			// both. The same match (hero, start within 2 min) is then kept once, with its id)
-			if (gameRow[0]) Object.keys(byKey).forEach(function (otherKey) {
-				var other = byKey[otherKey];
-				if (!other[0] && other[1] === gameRow[1] && Math.abs(other[2] - gameRow[2]) <= 120) delete byKey[otherKey];
-			});
-			if (!gameRow[0] && Object.keys(byKey).some(function (otherKey) {
-				var other = byKey[otherKey];
-				return other[0] && other[1] === gameRow[1] && Math.abs(other[2] - gameRow[2]) <= 120;
-			})) return;
-			if (!byKey[key] || JSON.stringify(byKey[key]) !== JSON.stringify(gameRow)) added++;
-			byKey[key] = gameRow;
+		if (!gameRow[0]) {
+			if (rivals.length) return false;
+		} else rivals.forEach(function (key) { delete book[key]; });
+		var key = natKey(gameRow), changed = JSON.stringify(book[key]) !== JSON.stringify(gameRow);
+		book[key] = gameRow;
+		return changed;
+	}
+	// -> how many rows were new or changed (0 too when they couldn't be stored)
+	function keepNatives(acc, sent) {
+		if (!isAccount(acc) || !Array.isArray(sent)) return 0;
+		var book = {}, gained = 0, latest = Date.now() / 1000 + 86400;
+		natives(acc).forEach(function (gameRow) { book[natKey(gameRow)] = gameRow; });
+		sent.forEach(function (one) {
+			var gameRow = cleanGameRow(one, latest);
+			if (gameRow && enter(book, gameRow)) gained++;
 		});
-		if (!added) return 0;
-		var list = Object.keys(byKey).map(function (key) { return byKey[key]; }).sort(function (a, b) {
-			return b[2] - a[2];
-		}).slice(0, NAT_MAX);
-		var text = JSON.stringify({ at: Date.now(), d: list });
-		// (a full storage makes room from downloadable answers: no other player's matches go for it)
-		if (!DLRPage.put(NAT_PREFIX + acc, text)) return 0;
+		if (!gained) return 0;
+		var rows = Object.values(book).sort(function (a, b) { return b[2] - a[2]; });
+		if (!putNatives(acc, rows.slice(0, NAT_MAX))) return 0;
 		trimNatives(acc, NAT_ACCS);
-		return added;
+		return gained;
 	}
-	function putNatives(acc, list) {
-		DLRPage.put(NAT_PREFIX + acc, JSON.stringify({ at: Date.now(), d: list }));
-	}
-	// build 119: a kept match without an id (from the profile's boxes) gets the id of the scoreboard the mod matched it
-	// to: pairs [start, hero, id]; the same hero, start within 2 min. Returns how many got one
+	// Build 119: a kept match without an id (from the profile's boxes) gets the id of the scoreboard the mod matched it
+	// to. pairs: [start, hero, id]. Returns how many got one
 	function idNatives(acc, pairs) {
-		if (!/^\d+$/.test(String(acc)) || !Array.isArray(pairs)) return 0;
-		var list = natives(acc), count = 0;
+		if (!isAccount(acc) || !Array.isArray(pairs)) return 0;
+		var rows = natives(acc), given = 0;
 		pairs.forEach(function (pair) {
 			if (!Array.isArray(pair)) return;
 			var start = Number(pair[0]) || 0, hero = Number(pair[1]) || 0, id = Math.round(Number(pair[2]) || 0);
-			if (!(start > 1500000000) || !hero || !(id > 0)) return;
-			if (list.some(function (kept) { return kept[0] === id; })) return;
-			for (var i = 0; i < list.length; i++)
-				if (!list[i][0] && list[i][1] === hero && Math.abs(list[i][2] - start) <= 120) {
-					list[i] = list[i].slice();
-					list[i][0] = id;
-					count++;
-					break;
-				}
+			if (!(start > 1500000000 && hero && id > 0)) return;
+			if (rows.some(function (gameRow) { return gameRow[0] === id; })) return;
+			var at = rows.findIndex(function (gameRow) { return !gameRow[0] && sameMatch(gameRow, hero, start); });
+			if (at < 0) return;
+			rows[at] = [id].concat(rows[at].slice(1));
+			given++;
 		});
-		if (count) putNatives(acc, list);
-		return count;
+		if (given) putNatives(acc, rows);
+		return given;
 	}
-	// build 119: kept matches deadlock-api now has (the same id in its history) are dropped: its row has more. The ones
-	// the game called low priority stay (that word is not on deadlock-api's row). Returns how many went
+	// Build 119: kept matches deadlock-api now has (the same id in its history) go, its row has more. Two kinds stay, as
+	// deadlock-api's row doesn't say what the game said: low priority ones, and Not Scored ones (2.00 task 6.3: without
+	// them such a match counted as a win or a loss). Returns how many went
 	function pruneNatives(acc, hist) {
 		if (!Array.isArray(hist) || !hist.length) return 0;
-		var ids = {};
-		hist.forEach(function (m) { if (m && m[M.id] > 0) ids[m[M.id]] = 1; });
-		var list = natives(acc), keep = list.filter(function (gameRow) {
-			return !(gameRow[0] && ids[gameRow[0]] && gameRow[4] !== NAT_LOWPRI);
+		var theirs = new Set();
+		hist.forEach(function (m) {
+			if (m && m[M.id] > 0) theirs.add(m[M.id]);
 		});
-		if (keep.length === list.length) return 0;
-		putNatives(acc, keep);
-		return list.length - keep.length;
+		var rows = natives(acc);
+		var staying = rows.filter(function (gameRow) {
+			return !theirs.has(gameRow[0]) || gameRow[4] === NAT_LOWPRI || gameRow[6] === 2;
+		});
+		var gone = rows.length - staying.length;
+		if (gone) putNatives(acc, staying);
+		return gone;
 	}
-	// build 119: every player's kept matches gone (the settings' "Clear local saved matches"). Returns how many lists
+	// build 119: every player's kept matches go (the settings' "Clear local saved matches"). Returns how many lists
 	function clearNatives() {
-		var keys = [];
-		try {
-			for (var i = 0; i < localStorage.length; i++) {
-				var key = localStorage.key(i);
-				if (key && key.indexOf(NAT_PREFIX) === 0) keys.push(key);
-			}
-		} catch (x) { return 0; }
-		keys.forEach(function (key) { try { localStorage.removeItem(key); } catch (y) { } });
+		var keys = keysFrom(NAT_PREFIX) || [];
+		keys.forEach(forget);
 		return keys.length;
 	}
-	// other players' kept ones beyond keep, the ones kept the longest ago first
+	// with acc's, at most keep players' lists stay: the ones kept the longest ago go
 	function trimNatives(acc, keep) {
-		var all = [];
-		try {
-			for (var i = 0; i < localStorage.length; i++) {
-				var key = localStorage.key(i);
-				if (key && key.indexOf(NAT_PREFIX) === 0 && key !== NAT_PREFIX + acc) {
-					var atMatch = /^\{"at":(\d+)/.exec(localStorage.getItem(key) || "");
-					all.push([key, atMatch ? Number(atMatch[1]) : 0]);
-				}
-			}
-		} catch (x) { return; }
-		all.sort(function (a, b) { return b[1] - a[1]; });
-		all.slice(Math.max(0, keep - 1)).forEach(function (entry) {
-			try { localStorage.removeItem(entry[0]); } catch (y) { }
+		var others = othersUnder(NAT_PREFIX, acc) || [];
+		others.sort(function (a, b) { return b.at - a.at; })
+			.slice(Math.max(0, keep - 1))
+			.forEach(function (other) { forget(other.key); });
+	}
+
+	// ---------- the game's matches in a history ----------
+	// The game's rows that say Not Scored (win 2), laid on deadlock-api's rows of the same matches: the same id, or a
+	// start within 2 min and a length within 3 s. With ns those rows are marked (copies: M.ns 1, no win), without it
+	// they are left out.
+	function applyNotScored(gameRows, list, ns) {
+		var byId = new Map();
+		list.forEach(function (m) { byId.set(m[M.id], m); });
+		var struck = new Set();
+		gameRows.forEach(function (gameRow) {
+			var start = gameRow[2], length = gameRow[3];
+			if (gameRow[6] !== 2 || !(start > 0)) return;
+			var row = (gameRow[0] && byId.get(gameRow[0])) || list.find(function (m) {
+				return !m[M.nat] && m[M.t] > 0 && Math.abs(m[M.t] - start) <= SAME_START &&
+					length > 0 && m[M.dur] > 0 && Math.abs(m[M.dur] - length) <= 3;
+			});
+			if (row && !row[M.nat]) struck.add(row[M.id]);
+		});
+		if (!struck.size) return list;
+		if (!ns) return list.filter(function (m) { return !struck.has(m[M.id]); });
+		return list.map(function (m) {
+			if (!struck.has(m[M.id])) return m;
+			var marked = m.slice();
+			marked[M.ns] = 1;
+			marked[M.win] = 0;
+			return marked;
 		});
 	}
-	// the history with the game's matches deadlock-api lacks (the same match: the same id, or the same hero started
-	// within two minutes)
-	function nsApi(all, list, ns) {
-		var buckets = {}, byI = {}, hit = {};
-		list.forEach(function (m) {
-			byI[m[M.id]] = m;
-			if (m[M.t] > 0) (buckets[Math.floor(m[M.t] / 120)] || (buckets[Math.floor(m[M.t] / 120)] = [])).push(m);
-		});
-		all.forEach(function (gameRow) {
-			if (gameRow[6] !== 2 || !(gameRow[2] > 0)) return;
-			var apiMatch = (gameRow[0] && byI[gameRow[0]]) || null, bucket = Math.floor(gameRow[2] / 120);
-			for (var j = bucket - 1; j <= bucket + 1 && !apiMatch; j++)
-				(buckets[j] || []).forEach(function (m) {
-					!apiMatch && !m[M.nat] && Math.abs(m[M.t] - gameRow[2]) <= 120 && gameRow[3] > 0 && m[M.dur] > 0
-						&& Math.abs(m[M.dur] - gameRow[3]) <= 3 && (apiMatch = m);
-				});
-			if (!apiMatch || apiMatch[M.nat]) return;
-			hit[apiMatch[M.id]] = 1;
-		});
-		if (!Object.keys(hit).length) return list;
-		return ns ? list.map(function (m) {
-			if (!hit[m[M.id]]) return m;
-			var copy = m.slice(); copy[M.ns] = 1; copy[M.win] = 0; return copy;
-		}) : list.filter(function (m) { return !hit[m[M.id]]; });
+
+	// Which matches a list already holds, by hero and start, so that one the game showed twice is added once. Also one
+	// an hour off with the same length within 3 s (build 123: for matches from before a daylight saving change the
+	// game's date reads an hour off from deadlock-api's, and both rows showed, so Ranked + Unranked counted more
+	// matches than the profile).
+	function HeroStarts() {
+		var seen = new Map();
+		this.add = function (hero, start, length) {
+			if (!seen.has(hero)) seen.set(hero, []);
+			seen.get(hero).push({ start: start, length: length });
+		};
+		this.has = function (hero, start, length) {
+			return (seen.get(hero) || []).some(function (other) {
+				var apart = Math.abs(other.start - start);
+				if (apart <= SAME_START) return true;
+				return Math.abs(apart - 3600) <= SAME_START && length > 0 && other.length > 0 &&
+					Math.abs(other.length - length) <= 3;
+			});
+		};
 	}
-	// (1.81, user 2026-12-10: the game's Not Scored matches (win 2) come in only with ns set: as M.ns 1 rows, win 0. They
-	// count nowhere but the Matches list (gray rows) and the Stats tab's mode card games, never in win %; every other
-	// caller leaves ns out, so nothing else counts them)
-	// (1.84, user 2026-12-10: a deadlock-api row the game's list calls Not Scored (same id, or start within 2 min and
-	// length within 3 s) is Not Scored too: with ns a copy with M.ns 1 / win 0, without ns left out)
+
+	// a game row as a history row: what the game doesn't tell is null (kills, deaths, assists, rank points) or 0
+	function gameOnlyRow(gameRow) {
+		var lowPri = gameRow[4] === NAT_LOWPRI, notScored = gameRow[6] === 2, souls = gameRow[7] || 0;
+		var cells = Object.keys(M).map(function () { return 0; });
+		function set(name, value) { cells[M[name]] = value; }
+		set("id", gameRow[0] || -gameRow[2]);
+		set("hero", gameRow[1]);
+		set("t", gameRow[2]);
+		set("dur", gameRow[3]);
+		set("mode", lowPri ? 1 : gameRow[4]);
+		set("gmode", gameRow[5]);
+		set("win", notScored ? 0 : gameRow[6]);
+		["k", "d", "a", "delta"].forEach(function (unknown) { set(unknown, null); });
+		// (builds up to 103 kept the boxes' thousands as they were, 36 for 36k; build 106)
+		set("nw", souls > 0 && souls < 1000 ? souls * 1000 : souls);
+		set("nat", 1);
+		set("lp", Number(lowPri));
+		set("ns", Number(notScored));
+		return cells;
+	}
+
+	// The history with the game's matches that deadlock-api lacks. The Not Scored ones (1.81, user 2026-12-10) come in
+	// only with ns, as M.ns 1 rows with win 0: they count nowhere but in the Matches list (gray rows) and in the Stats
+	// tab's mode card games, never in win %; every other caller leaves ns out. 1.84: a deadlock-api row the game's list
+	// calls Not Scored is Not Scored too.
 	function withNatives(acc, list, ns) {
-		var all = natives(acc), nat = all.filter(function (gameRow) { return ns || gameRow[6] !== 2; });
+		var all = natives(acc);
 		if (!all.length) return list;
-		list = nsApi(all, list, ns);
-		if (!nat.length) return list;
-		// (start times by hero: the history's and the ones added, so one match the game showed twice is added once)
-		// (build 123: or one hour off with the same length within 3 s: matches from before a daylight saving change. The
-		// game's date for them reads an hour off from deadlock-api's, and both rows showed, so Ranked + Unranked counted
-		// more matches than the profile)
-		var ids = {}, starts = {}, add = [], byId = {};
-		function near(hero, start, dur) {
-			var seen = starts[hero] || [];
-			for (var i = 0; i < seen.length; i++) {
-				var gap = Math.abs(seen[i][0] - start);
-				if (gap <= 120) return true;
-				if (Math.abs(gap - 3600) <= 120 && dur > 0 && seen[i][1] > 0 && Math.abs(seen[i][1] - dur) <= 3) return true;
-			}
-			return false;
-		}
-		list.forEach(function (m) {
-			ids[m[M.id]] = 1;
-			byId[m[M.id]] = m;
-			(starts[m[M.hero]] || (starts[m[M.hero]] = [])).push([m[M.t], m[M.dur]]);
+		var merged = applyNotScored(all, list, ns);
+		var wanted = ns ? all : all.filter(function (gameRow) { return gameRow[6] !== 2; });
+		if (!wanted.length) return merged;
+		var held = new Map(), starts = new HeroStarts(), added = [];
+		merged.forEach(function (m) {
+			held.set(m[M.id], m);
+			starts.add(m[M.hero], m[M.t], m[M.dur]);
 		});
-		nat.forEach(function (gameRow) {
-			var lowPri = gameRow[4] === NAT_LOWPRI ? 1 : 0;
-			// (deadlock-api has it: the game's word that it was a low priority match is kept on its row)
-			if (gameRow[0] && ids[gameRow[0]]) {
-				if (lowPri && byId[gameRow[0]]) byId[gameRow[0]][M.lp] = 1;
+		wanted.forEach(function (gameRow) {
+			var id = gameRow[0], hero = gameRow[1], start = gameRow[2], length = gameRow[3];
+			if (id && held.has(id)) {
+				// (deadlock-api has it: the game's word that it was a low priority match is kept on its row; no row there for
+				// one added just before)
+				var row = held.get(id);
+				if (row && gameRow[4] === NAT_LOWPRI) row[M.lp] = 1;
 				return;
 			}
-			if (near(gameRow[1], gameRow[2], gameRow[3])) return;
-			if (gameRow[0]) ids[gameRow[0]] = 1;
-			(starts[gameRow[1]] || (starts[gameRow[1]] = [])).push([gameRow[2], gameRow[3]]);
-			// (souls: builds <= 103 kept the boxes' thousands as they were (36 for 36k); build 106)
-			var souls = gameRow[7] > 0 && gameRow[7] < 1000 ? gameRow[7] * 1000 : gameRow[7] || 0;
-			add.push([gameRow[0] || -gameRow[2], gameRow[1], gameRow[2], gameRow[3], lowPri ? 1 : gameRow[4], gameRow[5],
-				gameRow[6] === 2 ? 0 : gameRow[6], null, null, null, souls, 0, 0, null, 0, 0, 0, 0, 1, lowPri,
-				gameRow[6] === 2 ? 1 : 0]);
+			if (starts.has(hero, start, length)) return;
+			if (id) held.set(id, null);
+			starts.add(hero, start, length);
+			added.push(gameOnlyRow(gameRow));
 		});
-		if (!add.length) return list;
-		return list.concat(add).sort(function (a, b) { return b[M.t] - a[M.t]; });
+		return added.length ? merged.concat(added).sort(newestFirst) : merged;
 	}
 
+	// ---------- which matches ----------
 	// normal games: unranked / ranked / placement (the game's own count)
 	function counted(m) {
-		return m[M.gmode] === 1 && (m[M.mode] === 1 || m[M.mode] === 4 || m[M.mode] === 8);
+		var mode = m[M.mode];
+		return m[M.gmode] === 1 && (mode === 1 || mode === 4 || mode === 8);
 	}
 
-	// (1.87, user 2026-12-10) the games the game's per-hero Played counts (1.82-1.86 probes): ranked / unranked /
-	// placement / Street Brawl, not low priority, not bots. 1.88 (1.86 probe, user 2026-12-10): Not Scored ones count in
-	// every mode unless they ended at about 2 min (NS_SHORT: those all last 121 s; fit Drifter, Billy, Kelvin, Mina,
-	// Apollo exactly); matches the player left early (M.left, deadlock-api) don't count (one left-early match made a hero
-	// one over; one case, *unverified*). Rows from withNatives with ns
+	// What a row says its mode is: 4 ranked, 1 unranked, 2 lobby, 3 bots, 7 hero labs, 8 placement, 9 street brawl,
+	// 10 low priority (an unranked match in the low priority queue), 0 other.
+	function modeCode(m) {
+		var mode = m[M.mode];
+		// (1.82, user 2026-12-10: Street Brawl (Bots) / (Lobby) are bots / lobby, not Street Brawl: up to 1.81 game mode 4
+		// was checked first, so a hero's Street Brawl card held its Street Brawl bot games)
+		if (mode === 2 || mode === 3) return mode;
+		if (m[M.gmode] === 4) return 9;
+		if (mode === 1) return m[M.lp] ? 10 : 1;
+		return mode === 4 || mode === 7 || mode === 8 ? mode : 0;
+	}
+
+	// The games the game's per-hero Played counts (1.87, user 2026-12-10, from the 1.82-1.86 probes): ranked, unranked,
+	// placement and Street Brawl, no low priority, no bots. 1.88: Not Scored ones count in every mode unless they ended at
+	// about 2 min (NS_SHORT: those all last 121 s; fit Drifter, Billy, Kelvin, Mina, Apollo exactly), and matches the
+	// player left early (deadlock-api) don't (one left-early match made a hero one over; one case, *unverified*).
+	// For rows from withNatives with ns.
 	var NS_SHORT = 125;
 	function played(m) {
+		if (m[M.left] || (m[M.ns] && !(m[M.dur] > NS_SHORT))) return false;
 		var code = modeCode(m);
-		if (m[M.left]) return false;
-		if (m[M.ns] && !(m[M.dur] > NS_SHORT)) return false;
 		return code === 9 || (code !== 10 && counted(m));
 	}
 
-	// what a row says its mode is: 4 ranked, 1 unranked, 2 lobby, 3 bots, 7 hero labs, 8 placement, 9 street brawl,
-	// 10 low priority (an unranked match in the low priority queue), 0 other
-	function modeCode(m) {
-		// (1.82, user 2026-12-10: Street Brawl (Bots) / (Lobby) are bots / lobby, not Street Brawl: up to 1.81 game mode 4
-		// was checked first, so a hero's Street Brawl card held its Street Brawl bot games)
-		if (m[M.mode] === 3 || m[M.mode] === 2) return m[M.mode];
-		if (m[M.gmode] === 4) return 9;
-		if (m[M.lp] && m[M.mode] === 1) return 10;
-		return [1, 2, 3, 4, 7, 8].indexOf(m[M.mode]) >= 0 ? m[M.mode] : 0;
-	}
-
-	// a day (yyyymmdd) as start / end times (unix s), in this browser's time: the game's own (the same computer)
+	// A day is a number or text yyyymmdd, in this browser's time (the game's own: the same computer). dayRange: its
+	// start and the next day's, unix s; null when it isn't a day.
 	function dayRange(day) {
-		var parts = /^(\d{4})(\d{2})(\d{2})$/.exec(String(day || ""));
-		if (!parts) return null;
-		return [new Date(+parts[1], +parts[2] - 1, +parts[3]).getTime() / 1000,
-			new Date(+parts[1], +parts[2] - 1, +parts[3] + 1).getTime() / 1000];
+		var found = /^(\d{4})(\d\d)(\d\d)$/.exec(String(day || ""));
+		if (!found) return null;
+		var year = Number(found[1]), month = Number(found[2]) - 1, date = Number(found[3]);
+		function midnight(shift) { return new Date(year, month, date + shift).getTime() / 1000; }
+		return [midnight(0), midnight(1)];
 	}
 	function dayOf(time) {
-		var date = new Date(time * 1000);
-		return date.getFullYear() * 10000 + (date.getMonth() + 1) * 100 + date.getDate();
+		var when = new Date(1000 * time);
+		return 100 * (100 * when.getFullYear() + when.getMonth() + 1) + when.getDate();
 	}
 	// [[yyyymmdd, matches, wins], ...] of a list, for the calendar
 	function dayCounts(list) {
-		var byDay = {};
+		var days = new Map();
 		list.forEach(function (m) {
-			if (!m[M.t] || m[M.ns]) return;
-			var day = dayOf(m[M.t]), entry = byDay[day] || (byDay[day] = [Number(day), 0, 0]);
-			entry[1]++;
-			if (m[M.win]) entry[2]++;
+			if (m[M.ns] || !m[M.t]) return;
+			var day = dayOf(m[M.t]), tally = days.get(day);
+			if (!tally) days.set(day, tally = [day, 0, 0]);
+			tally[1] += 1;
+			tally[2] += m[M.win] ? 1 : 0;
 		});
-		return Object.keys(byDay).map(function (day) { return byDay[day]; });
+		return Array.from(days.values()).sort(function (a, b) { return a[0] - b[0]; });
 	}
 
-	// the Mode filter of Matches and Teammates: "" all, "ranked", "unranked", "other"
+	function within(time, span) { return time >= span[0] && time < span[1]; }
+
+	// The Mode filter of Matches and Teammates: "" all, "ranked", "unranked", "other" (neither of the two)
 	function modeOk(m, mode) {
-		var normal = m[M.mode] === 1 && m[M.gmode] === 1;
-		return mode === "ranked" ? m[M.mode] === 4 : mode === "unranked" ? normal : mode === "other" ? m[M.mode] !== 4 && !normal : true;
+		var ranked = m[M.mode] === 4, unranked = m[M.mode] === 1 && m[M.gmode] === 1;
+		if (mode === "ranked") return ranked;
+		if (mode === "unranked") return unranked;
+		return mode !== "other" || !(ranked || unranked);
 	}
+
+	// The two Vanilla choices (1.70, user 2026-12-09: loaded matches stay). 1 "Vanilla only (All modes)": every row only
+	// the game has (M.nat 1 not read, 2 read), with the Not Scored ones only where Played counts them (1.87). 2 "Vanilla
+	// only (Ranked + Unranked)": the ones Teammates counts.
+	function vanillaOk(m, van) {
+		if (!m[M.nat]) return false;
+		if (van === 2) return counted(m) && !m[M.ns];
+		return van !== 1 || !m[M.ns] || played(m);
+	}
+
+	// filter.res: "w" won, "l" lost, "m" the player was MVP or a key player (filter.awards: awards() of the matches)
+	var RESULTS = {
+		w: function (m) { return Boolean(m[M.win]); },
+		l: function (m) { return !m[M.win] && !m[M.ns]; },
+		m: function (m, awarded) { return Boolean((awarded || {})[m[M.id]]); }
+	};
+
+	// filter: { day, hero, van, ids ({ match id: 1 }), mode, res, awards, season }, each left out when not picked
 	function matches(list, filter) {
-		var day = filter.day ? dayRange(filter.day) : null;
-		return list.filter(function (m) {
-			if (day && (m[M.t] < day[0] || m[M.t] >= day[1])) return false;
-			if (filter.hero && m[M.hero] !== filter.hero) return false;
-			// (1.70 rebuild, user 2026-12-09: loaded matches stay. van 1 "Vanilla only (All modes)": every Vanilla row (the
-			// game's own, deadlock-api lacks them; M.nat 1 not read, 2 read); van 2 "Vanilla only (Ranked + Unranked)": the
-			// ones Teammates counts (counted). Up to 1.70 van 1 kept only M.nat 1 and van 2 only sbGames' left (f.only))
-			if (filter.van && !m[M.nat]) return false;
-			if (filter.van === 2 && (!counted(m) || m[M.ns])) return false;
-			// (1.87, user 2026-12-10: "Vanilla only (All modes)" lists the Not Scored rows Played counts (played(); 1.88 every
-			// mode but the 2 min ones, 1.87 Street Brawl only; the line's not loaded count, vanCounts, counts the same))
-			if (filter.van === 1 && m[M.ns] && !played(m)) return false;
-			if (filter.ids && !filter.ids[m[M.id]]) return false;
-			if (!modeOk(m, filter.mode)) return false;
-			if (filter.res === "w" && !m[M.win]) return false;
-			if (filter.res === "l" && (m[M.win] || m[M.ns])) return false;
-			// ("m": the player was MVP or a key player; filter.awards: awards() of the list's matches)
-			if (filter.res === "m" && !(filter.awards || {})[m[M.id]]) return false;
-			if (filter.season && DLRPage.seasonAt(m[M.t]).n !== filter.season) return false;
-			return true;
-		});
+		var span = filter.day ? dayRange(filter.day) : null;
+		var result = Object.prototype.hasOwnProperty.call(RESULTS, filter.res) ? RESULTS[filter.res] : null;
+		function keeps(m) {
+			return (!span || within(m[M.t], span)) &&
+				(!filter.hero || m[M.hero] === filter.hero) &&
+				(!filter.van || vanillaOk(m, filter.van)) &&
+				(!filter.ids || Boolean(filter.ids[m[M.id]])) &&
+				modeOk(m, filter.mode) &&
+				(!result || result(m, filter.awards)) &&
+				(!filter.season || DLRPage.seasonAt(m[M.t]).n === filter.season);
+		}
+		return list.filter(keeps);
 	}
 
 	// the filtered matches in a column's order (filter.sort: time, k, d, a, souls, hdmg, odmg, heal; filter.dir: 1
@@ -536,126 +623,171 @@ var DLRPV = (function () {
 		return chain;
 	}
 
-	// ranked win streak up to and including each ranked match: match id -> streak
-	function streaks(list) {
-		var out = {}, streak = 0;
-		list.slice().reverse().forEach(function (m) {
-			if (m[M.mode] !== 4 || m[M.nat]) return;
-			streak = m[M.win] && m[M.delta] > 0 ? streak + 1 : 0;
-			out[m[M.id]] = streak;
+	// ---------- streaks, placements, one row as drawn ----------
+	// Ranked rows and placement rows with a time, per season, oldest first: { season: rows }
+	function rankedBySeason(list) {
+		var seasons = {};
+		list.filter(function (m) {
+			return m[M.t] && (m[M.mode] === 4 || m[M.mode] === 8);
+		}).sort(function (a, b) { return a[M.t] - b[M.t]; }).forEach(function (m) {
+			var n = DLRPage.seasonAt(m[M.t]).n;
+			(seasons[n] || (seasons[n] = [])).push(m);
 		});
-		// (build 145: a game-only row among a season's placements (placements(), build 148: the one rule) is a
-		// placement of 0 points. Keyed "p" + start: game-only rows may have no id)
-		var placed = placements(list);
-		list.forEach(function (m) {
-			if (m[M.mode] === 4 && m[M.nat] && m[M.delta] === null && placed[placeKey(m)]) out["p" + m[M.t]] = 1;
-		});
-		return out;
+		return seasons;
 	}
 
-	// build 148: the placement rule, used by the rows (streaks) and the rank line / season numbers (rankedFix): in a
-	// season where deadlock-api flags placement matches (ranked_calibration_match; a player's first ranked season),
-	// the season's first 8 ranked matches (the game's placement rows, mode 8, too) are the placements. list should
-	// hold the game's own rows too (withNatives): deadlock-api lacks some. -> { placeKey: 1 }
+	// The placement rule (build 148), used by the rows (streaks) and the rank line / season numbers (rankedFix): in a
+	// season where deadlock-api flags placement matches (ranked_calibration_match; a player's first ranked season), the
+	// season's first 8 ranked matches (the game's placement rows, mode 8, too) are the placements. list should hold the
+	// game's own rows too (withNatives): deadlock-api lacks some. -> { placeKey: 1 }
 	function placeKey(m) { return m[M.id] > 0 ? m[M.id] : "t" + m[M.t]; }
 	function placements(list) {
-		var place = {}, bySeason = {};
-		list.forEach(function (m) {
-			if ((m[M.mode] !== 4 && m[M.mode] !== 8) || !m[M.t]) return;
-			var season = DLRPage.seasonAt(m[M.t]).n;
-			(bySeason[season] = bySeason[season] || []).push(m);
-		});
-		Object.keys(bySeason).forEach(function (season) {
-			var games = bySeason[season];
-			if (!games.some(function (m) { return m[M.cal]; })) return;
-			games.slice().sort(function (x, y) {
-				return x[M.t] - y[M.t];
-			}).slice(0, 8).forEach(function (m) { place[placeKey(m)] = 1; });
+		var place = {};
+		Object.values(rankedBySeason(list)).forEach(function (games) {
+			var flagged = games.some(function (m) { return m[M.cal]; });
+			games.slice(0, flagged ? 8 : 0).forEach(function (m) { place[placeKey(m)] = 1; });
 		});
 		return place;
 	}
 
-	// a row as the game draws it: [match id, hero, start, duration, mode code, win, k, d, a, souls, rank gain (null:
-	// none), note (0, 1 placement, 2 demotion protection, n >= 3: ranked win streak of n), left the match, from the
-	// game only (1: no kills / deaths / assists known), not scored (1.81: 1, the game's Not Scored, drawn gray)]
-	function row(m, streakOf) {
-		var note = 0, delta = m[M.mode] === 4 ? m[M.delta] : null;
-		if (delta === null && m[M.mode] === 4 && streakOf && streakOf["p" + m[M.t]]) { delta = 0; note = 1; }
-		else if (m[M.mode] === 4 && m[M.delta] !== null) {
-			if (m[M.cal]) note = 1;
-			// (build 145: also a loss of 0 points with a shield used: at 0 in the subrank the shield takes the whole loss)
-			else if ((m[M.delta] < 0 || (m[M.delta] === 0 && !m[M.win])) && m[M.prot]) note = 2;
-			else if (m[M.delta] > 0 && streakOf[m[M.id]] >= 3) note = streakOf[m[M.id]];
+	// ranked win streak up to and including each ranked match: { match id: streak }
+	function streaks(list) {
+		var out = {}, run = 0;
+		for (var i = list.length - 1; i >= 0; i--) {
+			var m = list[i];
+			if (m[M.nat] || m[M.mode] !== 4) continue;
+			if (m[M.win] && m[M.delta] > 0) run += 1;
+			else run = 0;
+			out[m[M.id]] = run;
 		}
-		return [m[M.id], m[M.hero], m[M.t], m[M.dur], modeCode(m), m[M.win], m[M.k], m[M.d], m[M.a], m[M.nw],
-			delta, note, m[M.left], m[M.nat] ? 1 : 0, m[M.ns] ? 1 : 0];
-	}
-
-	function smurf(list, rank) {
-		var normal = list.filter(counted), wins = 0;
-		normal.forEach(function (m) { wins += m[M.win]; });
-		var games = normal.length, tier = rank && rank[0] ? Math.floor(rank[0] / 10) : 0, rate = games ? wins / games : 0;
-		if (!(games >= 40)) return false;
-		return (games >= 60 && games < 200 && tier >= 7) || (games >= 60 && games < 400 && tier >= 9)
-			|| (games < 600 && rate >= 0.62);
-	}
-
-	// the header and the tabs' summaries, from the whole history:
-	// n, w, k, d, a: normal games; l10: [wins, games, rank points] of the last 10; sm: smurf mark; hs: [hero, games] by
-	// games; ss: ranked seasons [season, games, wins, best badge, last badge] newest first; f: [games, wins, souls,
-	// duration] of the filtered matches
-	function summary(list, rank, filter) {
-		var normal = list.filter(counted), sum = { n: 0, w: 0, k: 0, d: 0, a: 0 };
-		normal.forEach(function (m) { sum.n++; sum.w += m[M.win]; sum.k += m[M.k]; sum.d += m[M.d]; sum.a += m[M.a]; });
-		// (1.66, user 2026-12-09: the header's Matches / Wins are ranked + unranked games (counted(), low priority in
-		// unranked), as n / w above (game-only rows in them). ap = [games, wins] of deadlock-api's rows alone (the header
-		// with API picked), nn = the game-only rows in n (the header's source tag). 1.65 counted every mode (na / wa))
-		sum.ap = [0, 0]; sum.nn = 0;
-		normal.forEach(function (m) {
-			if (m[M.nat]) sum.nn++; else { sum.ap[0]++; sum.ap[1] += m[M.win] ? 1 : 0; }
+		// A game-only row among a season's placements (build 145; placements(), build 148: the one rule) is a placement
+		// of 0 points. Keyed "p" + start: game-only rows may have no id.
+		var place = placements(list);
+		list.forEach(function (m) {
+			if (m[M.nat] && m[M.mode] === 4 && m[M.delta] === null && place[placeKey(m)]) out["p" + m[M.t]] = 1;
 		});
-		// (last 10: the 10 newest matches of every mode, bots, Street Brawl and the game's own matches included: the
-		// list as it shows with All modes. Up to build 108 normal games only, which reached further back than the list)
-		var last = list.slice().sort(function (a, b) { return b[M.t] - a[M.t]; }).slice(0, 10), lastWins = 0, pts = 0;
-		last.forEach(function (m) { lastWins += m[M.win]; if (m[M.mode] === 4 && m[M.delta]) pts += m[M.delta]; });
-		sum.l10 = [lastWins, last.length, pts];
-		sum.sm = smurf(list, rank) ? 1 : 0;
-		var used = {};
-		list.forEach(function (m) { used[m[M.hero]] = (used[m[M.hero]] || 0) + 1; });
-		sum.hs = Object.keys(used).map(function (hero) {
-			return [Number(hero), used[hero]];
-		}).sort(function (a, b) { return b[1] - a[1]; });
-		var bySeason = {}, placed = rankedFix(null, list);
+		return out;
+	}
+
+	// The note beside a ranked row's points: 0 none, 1 placement, 2 demotion protection used, n >= 3 a ranked win
+	// streak of n. (2 also on a loss of 0 points with a shield, build 145: at 0 in the subrank it takes the whole loss.)
+	function rankNote(m, streakOf) {
+		var points = m[M.delta];
+		if (points === null) return 0;
+		if (m[M.cal]) return 1;
+		if (m[M.prot] && (points < 0 || (points === 0 && !m[M.win]))) return 2;
+		return points > 0 && streakOf[m[M.id]] >= 3 ? streakOf[m[M.id]] : 0;
+	}
+
+	// A row as the game draws it: [match id, hero, start, duration, mode code, win, k, d, a, souls, rank gain (null:
+	// none), note (rankNote), left the match, from the game only (1: no kills / deaths / assists known), not scored
+	// (1.81: 1, the game's Not Scored, drawn gray)]
+	function row(m, streakOf) {
+		var points = null, note = 0;
+		if (m[M.mode] === 4) {
+			var gamePlacement = m[M.delta] === null && Boolean(streakOf && streakOf["p" + m[M.t]]);
+			points = gamePlacement ? 0 : m[M.delta];
+			note = gamePlacement ? 1 : rankNote(m, streakOf);
+		}
+		function cell(name) { return m[M[name]]; }
+		return ["id", "hero", "t", "dur"].map(cell).concat([modeCode(m)], ["win", "k", "d", "a", "nw"].map(cell),
+			[points, note, cell("left"), cell("nat") ? 1 : 0, cell("ns") ? 1 : 0]);
+	}
+
+	// ---------- the header and the tabs' summaries ----------
+	// the columns named, added up over the rows
+	function addUp(rows, names) {
+		return rows.reduce(function (totals, m) {
+			return totals.map(function (total, i) { return total + m[M[names[i]]]; });
+		}, names.map(function () { return 0; }));
+	}
+
+	// the smurf mark: many games and a high rank, or few games won often
+	function smurf(list, rank) {
+		var normal = list.filter(counted), games = normal.length;
+		if (games < 40) return false;
+		var tier = Math.floor(((rank && rank[0]) || 0) / 10);
+		if (games < 600 && addUp(normal, ["win"])[0] / games >= 0.62) return true;
+		return games >= 60 && ((tier >= 7 && games < 200) || (tier >= 9 && games < 400));
+	}
+
+	// The last 10: [wins, games, rank points] of the 10 newest matches of every mode, bots, Street Brawl and the game's
+	// own matches included: the list as it shows with All modes. (Up to build 108 normal games only, which reached
+	// further back than the list.)
+	function lastTen(list) {
+		var newest = list.slice().sort(newestFirst).slice(0, 10);
+		var points = newest.reduce(function (sum, m) {
+			return sum + ((m[M.mode] === 4 && m[M.delta]) || 0);
+		}, 0);
+		return [addUp(newest, ["win"])[0], newest.length, points];
+	}
+
+	// [hero, games] of every mode, most games first
+	function heroesPlayed(list) {
+		var games = new Map();
+		for (var m of list) games.set(m[M.hero], (games.get(m[M.hero]) || 0) + 1);
+		return Array.from(games).sort(function (a, b) { return b[1] - a[1] || a[0] - b[0]; });
+	}
+
+	// Ranked seasons, newest first: [season, games, wins, best badge, last badge]. Games and wins are the rated matches:
+	// placements left out, as on the season chart (build 148).
+	function rankedSeasons(list) {
+		var fix = rankedFix(null, list), seasons = {};
 		list.forEach(function (m) {
 			if (m[M.mode] !== 4) return;
-			var season = DLRPage.seasonAt(m[M.t]).n, entry = bySeason[season] || (bySeason[season] = [season, 0, 0, 0, 0, 0]);
-			// (build 148: games / wins are the rated matches: placements left out, as on the season chart)
-			if (!isPlace(placed, m)) { entry[1]++; entry[2] += m[M.win]; }
-			if (m[M.badge] > entry[3]) entry[3] = m[M.badge];
-			if (m[M.badge] > 0 && m[M.t] > entry[5]) { entry[5] = m[M.t]; entry[4] = m[M.badge]; }
+			var n = DLRPage.seasonAt(m[M.t]).n;
+			var season = seasons[n] || (seasons[n] = { games: 0, wins: 0, best: 0, last: 0, lastAt: 0 });
+			if (!isPlace(fix, m)) {
+				season.games += 1;
+				season.wins += m[M.win];
+			}
+			var badge = m[M.badge];
+			season.best = Math.max(season.best, badge || 0);
+			if (badge > 0 && m[M.t] > season.lastAt) {
+				season.last = badge;
+				season.lastAt = m[M.t];
+			}
 		});
-		sum.ss = Object.keys(bySeason).map(function (season) {
-			return bySeason[season].slice(0, 5);
-		}).sort(function (a, b) { return b[0] - a[0]; });
-		// (build 123: totals[7]: the matches in the souls total. Street Brawl rows show no souls, so they are left out of it)
-		var sel = matches(list, filter), totals = [0, 0, 0, 0, 0, 0, 0, 0];
-		sel.forEach(function (m) {
-			totals[0]++; totals[1] += m[M.win]; totals[3] += m[M.dur]; totals[4] += m[M.k];
-			totals[5] += m[M.d]; totals[6] += m[M.a];
-			if (modeCode(m) !== 9 && m[M.nw] > 0) { totals[2] += m[M.nw]; totals[7]++; }
+		return Object.keys(seasons).map(Number).sort(function (a, b) { return b - a; }).map(function (n) {
+			var season = seasons[n];
+			return [n, season.games, season.wins, season.best, season.last];
 		});
-		sum.f = totals;
-		// (1.66, user 2026-12-09: the modes dropdown's counts: [ranked, unranked, other] with the hero / result / day filters
-		// (and the season for ranked: picking another mode clears it), whichever mode or Vanilla choice is picked)
-		var filters = filter || {};
-		sum.mc = ["ranked", "unranked", "other"].map(function (mode) {
-			return matches(list, { hero: filters.hero, res: filters.res, awards: filters.awards, day: filters.day,
-				season: mode === "ranked" ? filters.season : 0, mode: mode }).length;
+	}
+
+	// The filtered matches' [games, wins, souls, duration, kills, deaths, assists, games in the souls total]. Street
+	// Brawl rows show no souls, so they are left out of that total (build 123).
+	function filteredTotals(list) {
+		var sums = addUp(list, ["win", "dur", "k", "d", "a"]);
+		var withSouls = list.filter(function (m) { return m[M.nw] > 0 && modeCode(m) !== 9; });
+		return [list.length, sums[0], addUp(withSouls, ["nw"])[0]].concat(sums.slice(1), [withSouls.length]);
+	}
+
+	// The Mode dropdown's counts [ranked, unranked, other] (1.66, user 2026-12-09): with the hero / result / day
+	// filters (and the season for ranked: picking another mode clears it), whichever mode or Vanilla choice is picked
+	function modeCounts(list, filter) {
+		return ["ranked", "unranked", "other"].map(function (mode) {
+			var picked = { mode: mode, season: mode === "ranked" ? filter.season : 0 };
+			["hero", "res", "awards", "day"].forEach(function (name) { picked[name] = filter[name]; });
+			return matches(list, picked).length;
 		});
-		// (build 146: the current season's start (unix s): the mod's rank calculation and chart rows stop there; 1.45's
-		// season 1 placements let them run into season 1)
-		sum.t0 = DLRPage.seasonAt(Math.floor(Date.now() / 1000)).start;
-		return sum;
+	}
+
+	// The header and the tabs' summaries, from the whole history. n, w, k, d, a: normal games (counted: the header's
+	// Matches / Wins, 1.66; game-only rows in them); ap: [games, wins] of deadlock-api's rows alone (the header with API
+	// picked); nn: the game-only rows in n (the header's source tag); l10: lastTen; sm: smurf mark; hs: heroesPlayed; ss:
+	// rankedSeasons; f: filteredTotals; mc: modeCounts; t0: the current season's start (unix s; build 146: the mod's
+	// rank calculation and chart rows stop there)
+	function summary(list, rank, filter) {
+		var normal = list.filter(counted), fromApi = normal.filter(function (m) { return !m[M.nat]; });
+		var all = addUp(normal, ["win", "k", "d", "a"]);
+		var apiWins = fromApi.filter(function (m) { return m[M.win]; }).length;
+		return {
+			n: normal.length, w: all[0], k: all[1], d: all[2], a: all[3],
+			ap: [fromApi.length, apiWins], nn: normal.length - fromApi.length,
+			l10: lastTen(list), sm: smurf(list, rank) ? 1 : 0, hs: heroesPlayed(list), ss: rankedSeasons(list),
+			f: filteredTotals(matches(list, filter)), mc: modeCounts(list, filter || {}),
+			t0: DLRPage.seasonAt(Math.floor(Date.now() / 1000)).start
+		};
 	}
 
 	// Games and win % by mode and the best games, for the stats tab: { md: [[mode code, games, wins]] for ranked (4),
@@ -1015,29 +1147,38 @@ var DLRPV = (function () {
 	// every player's award of one match (the drawer's scoreboard): {account: mvp_rank}, only players with one. The
 	// newest MVP_MAX matches are kept (a finished match doesn't change); a match deadlock-api doesn't know isn't
 	var MVP_KEY = "dlr_pv_mvp1", MVP_MAX = 300;
-	function mvpRead() {
-		return (DLRPage.read(MVP_KEY, MX_DAYS * DAYMS) || {}).m || {};
+	// match id -> [kept at (unix s), awards]
+	function keptAwards() {
+		var saved = DLRPage.read(MVP_KEY, MX_DAYS * DAYMS);
+		return (saved && saved.m) || {};
+	}
+	function keepAwards(id, awarded) {
+		var book = keptAwards();
+		book[id] = [Math.round(Date.now() / 1000), awarded];
+		Object.keys(book)
+			.sort(function (a, b) { return book[b][0] - book[a][0]; })
+			.forEach(function (old, place) {
+				if (place >= MVP_MAX) delete book[old];
+			});
+		DLRPage.write(MVP_KEY, { m: book });
 	}
 	function matchAwards(id) {
-		var kept = mvpRead()[id];
-		if (kept) return Promise.resolve(kept[1]);
+		var saved = keptAwards()[id];
+		if (saved) return Promise.resolve(saved[1]);
 		// (the items request without an account: the form known to give mvp_rank, finding 2026-12-25)
-		return api("/v1/matches/metadata?match_ids=" + id +
-			"&include_player_items=true&include_player_info=true&include_info=false&include_player_stats=true").then(function (list) {
-			var players = (((list || [])[0]) || {}).players || [], out = {};
+		var path = "/v1/matches/metadata?match_ids=" + id +
+			"&include_player_items=true&include_player_info=true&include_info=false&include_player_stats=true";
+		return api(path).then(function (answer) {
+			var players = (answer && answer[0] && answer[0].players) || [], awarded = {};
 			players.forEach(function (player) {
-				if (Number(player.mvp_rank)) out[player.account_id] = Number(player.mvp_rank);
+				var rank = Number(player.mvp_rank);
+				if (rank) awarded[player.account_id] = rank;
 			});
-			if (!players.length) return out;
-			var all = mvpRead(), ids;
-			all[id] = [Math.round(Date.now() / 1000), out];
-			ids = Object.keys(all);
-			if (ids.length > MVP_MAX) ids.sort(function (a, b) { return all[b][0] - all[a][0]; }).slice(MVP_MAX)
-				.forEach(function (old) { delete all[old]; });
-			DLRPage.write(MVP_KEY, { m: all });
-			return out;
+			if (players.length) keepAwards(id, awarded);
+			return awarded;
 		}, function (err) {
-			return /HTTP 404/.test(String(err)) ? {} : Promise.reject(err);
+			if (/HTTP 404/.test(String(err))) return {};
+			return Promise.reject(err);
 		});
 	}
 
@@ -1064,83 +1205,104 @@ var DLRPV = (function () {
 		return out;
 	}
 
-	// the items, numbers and awards of these matches from deadlock-api, saved
-	function askBuilds(acc, want, strict) {
-		var base = "/v1/matches/metadata?match_ids=" + want.join(",") +
+	// ---------- asking for matches' details ----------
+	// The player's rows of these matches. With the player stats asked for first; when deadlock-api refuses that (400: a
+	// query it does not know), the plain request, so the items never wait on the numbers. A 429 / cooldown is NOT
+	// swallowed: it goes back to the game as an error (with the seconds left), which retries after the cooldown instead
+	// of marking the matches empty. strict (the awards check): 404, "none of these known", is an answer (null), so the
+	// check goes on with older ones.
+	function askDetails(acc, ids, strict) {
+		var path = "/v1/matches/metadata?match_ids=" + ids.join(",") +
 			"&include_player_items=true&include_player_info=true&include_info=false" +
 			"&account_ids=" + acc + "&only_filtered_players=true";
-		// deadlock-api first: with the player stats asked for; when it refuses that (400: a query it does not know), the
-		// plain request, so the items never wait on the numbers. A 429 / cooldown is NOT swallowed: it goes back to the game
-		// as an error (with the seconds left), which retries after the cooldown instead of marking the matches empty.
-		return api(base + "&include_player_stats=true").catch(function (err) {
-			return /429|cooldown/.test(String(err)) ? Promise.reject(err) : api(base);
-		}).catch(function (err) {
-			// (the awards check: "none of these known" is an answer, so it goes on with older ones)
+		function plainly(err) {
+			return /429|cooldown/.test(String(err)) ? Promise.reject(err) : api(path);
+		}
+		function unknown(err) {
 			return strict && /HTTP 404/.test(String(err)) ? null : Promise.reject(err);
-		}).then(function (list) {
-			var all = mxRead(), changed = {}, now = Math.round(Date.now() / 1000);
-			function entryOf(key) {
-				return changed[key] || (changed[key] = (all[key] || [now, 0, 0, null]).slice());
-			}
-			(list || []).forEach(function (meta) {
-				var player = (meta.players || []).filter(function (candidate) {
-					return String(candidate.account_id) === String(acc);
-				})[0];
-				if (!player) return;
-				var own = (player.items || []).filter(function (item) {
-					return item.item_id && !item.sold_time_s && item.game_time_s > 0;
-				})
-					.sort(function (a, b) { return a.game_time_s - b.game_time_s; });
-				var done = {}, build = [];
-				own.forEach(function (item) { if (!done[item.item_id]) { done[item.item_id] = 1; build.push(item.item_id); } });
-				build = build.slice(-BUILD_MAX);
-				var entry = entryOf(acc + ":" + meta.match_id), stats = finalStats(player);
-				if (build.length) entry[1] = build;
-				if (stats) entry[2] = stats;
-				entry[3] = Number(player.mvp_rank) || 0;
-			});
-			var tries = (DLRPage.read(BSTATS_TRY_KEY, 7 * DAYMS) || {}).m || {};
-			want.forEach(function (id) {
-				var key = acc + ":" + id, entry = changed[key] || all[key];
-				// (saved before awards were, and not in this answer: none, not asked again)
-				if (list && entry && entry[1] && entry[3] === null) entryOf(key)[3] = 0;
-				// (every asked match that still has no numbers: asked again later, after a growing pause)
-				if (entry && entry[2]) { delete tries[key]; return; }
-				tries[key] = [Date.now(), Math.min(((tries[key] || [0, 0])[1] || 0) + 1, STAT_BACKOFF.length)];
-			});
-			mxSave(changed);
-			var trs = Object.keys(tries);
-			// (as many as matches are kept: the awards check goes through all of them)
-			if (trs.length > MX_MAX) trs.slice(0, trs.length - MX_MAX).forEach(function (key) { delete tries[key]; });
-			DLRPage.write(BSTATS_TRY_KEY, { m: tries });
-		});
+		}
+		return api(path + "&include_player_stats=true").catch(plainly).catch(unknown);
 	}
-	// the items of up to 20 matches: saved ones at once, the rest asked for. A match another job is asking for right
-	// now is waited for, not asked again; a failed ask is forgotten
+	// the items a player ended with, bought order, each once, the last BUILD_MAX
+	function finalBuild(player) {
+		var held = (player.items || []).filter(function (item) {
+			return item.item_id && !item.sold_time_s && item.game_time_s > 0;
+		});
+		held.sort(function (a, b) { return a.game_time_s - b.game_time_s; });
+		var ids = new Set(held.map(function (item) { return item.item_id; }));
+		return Array.from(ids).slice(-BUILD_MAX);
+	}
+	// The matches asked for that still have no numbers are asked again later, after a growing pause
+	function noteTries(acc, asked, entryOf) {
+		var tries = keptTries();
+		asked.forEach(function (id) {
+			var key = acc + ":" + id, entry = entryOf(key);
+			if (entry && entry[2]) delete tries[key];
+			else tries[key] = [Date.now(), Math.min(((tries[key] && tries[key][1]) || 0) + 1, STAT_BACKOFF.length)];
+		});
+		return tries;
+	}
+	function keptTries() {
+		var saved = DLRPage.read(BSTATS_TRY_KEY, 7 * DAYMS);
+		return (saved && saved.m) || {};
+	}
+	// puts an answer of askDetails (null / a list of matches) into what is saved
+	function saveDetails(acc, asked, answer) {
+		var saved = mxRead(), changed = {}, now = Math.round(Date.now() / 1000);
+		// (a copy to change, saved below)
+		function edit(key) {
+			return changed[key] || (changed[key] = (saved[key] || [now, 0, 0, null]).slice());
+		}
+		(answer || []).forEach(function (meta) {
+			var player = (meta.players || []).find(function (one) { return String(one.account_id) === String(acc); });
+			if (!player) return;
+			var entry = edit(acc + ":" + meta.match_id), build = finalBuild(player), stats = finalStats(player);
+			if (build.length) entry[1] = build;
+			if (stats) entry[2] = stats;
+			entry[3] = Number(player.mvp_rank) || 0;
+		});
+		// (saved before awards were, and not in this answer: none, not asked again)
+		if (answer) asked.forEach(function (id) {
+			var key = acc + ":" + id, entry = changed[key] || saved[key];
+			if (entry && entry[1] && entry[3] === null) edit(key)[3] = 0;
+		});
+		var tries = noteTries(acc, asked, function (key) { return changed[key] || saved[key]; });
+		mxSave(changed);
+		// (as many as matches are kept: the awards check goes through all of them)
+		var waiting = Object.keys(tries);
+		waiting.slice(0, Math.max(0, waiting.length - MX_MAX)).forEach(function (key) { delete tries[key]; });
+		DLRPage.write(BSTATS_TRY_KEY, { m: tries });
+	}
+
+	// The items of up to 20 matches: saved ones at once, the rest asked for. A match another job is asking for right
+	// now is waited for, not asked again (asking: "account:match" -> that request); a failed ask is forgotten.
 	// strict (the awards check): a failed request is an error even when every match has saved items
 	function builds(acc, ids, strict) {
-		var all = mxRead(), tries = (DLRPage.read(BSTATS_TRY_KEY, 7 * DAYMS) || {}).m || {}, want = [], waits = [];
+		var saved = mxRead(), tries = keptTries(), want = [], waits = [];
 		ids.forEach(function (id) {
-			var key = acc + ":" + id, entry = all[key];
+			var key = acc + ":" + id, entry = saved[key];
 			// (no items: "deadlock-api had none yet", not an answer. No award: saved before awards were)
-			if (entry && entry[1] && entry[3] !== null && (entry[2] || !statDue(tries, key))) return;
+			var complete = entry && entry[1] && entry[3] !== null && (entry[2] || !statDue(tries, key));
+			if (complete) return;
 			if (asking[key]) waits.push(asking[key]);
 			else want.push(id);
 		});
-		want = want.slice(0, 20);
-		if (want.length) {
-			var ask = askBuilds(acc, want, strict), over = function () {
-				want.forEach(function (id) { delete asking[acc + ":" + id]; });
+		var now = want.slice(0, 20);
+		if (now.length) {
+			var request = askDetails(acc, now, strict).then(function (answer) { saveDetails(acc, now, answer); });
+			var release = function () {
+				now.forEach(function (id) { delete asking[acc + ":" + id]; });
 			};
-			want.forEach(function (id) { asking[acc + ":" + id] = ask; });
-			ask.then(over, over);
-			waits.push(ask);
+			now.forEach(function (id) { asking[acc + ":" + id] = request; });
+			request.then(release, release);
+			waits.push(request);
 		}
-		return Promise.all(waits).then(function () { return cachedBuilds(acc, ids); }, function (err) {
+		return Promise.all(waits).then(function () {
+			return cachedBuilds(acc, ids);
+		}, function (err) {
 			// transient trouble (cooldown, network): what is kept goes out, and the game hears that the rest failed
-			var out = cachedBuilds(acc, ids);
-			if (!strict && Object.keys(out).length >= ids.length) return out;
-			return Promise.reject(err);
+			var held = cachedBuilds(acc, ids);
+			return !strict && Object.keys(held).length >= ids.length ? held : Promise.reject(err);
 		});
 	}
 
@@ -1338,132 +1500,164 @@ var DLRPV = (function () {
 	// [name, tier, cost, slot, sections]; a section: [innate | passive | active, its text, [[label, value], ...],
 	// cooldown]
 	var ITEMS_PREFIX = "dlr_pv_items_", ITEMS_MS = 2 * DAYMS, itemsMem = {};
-	function itemText(text) {
-		return String(text || "").replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, "")
-			.replace(/&nbsp;/g, " ").replace(/&amp;/g, "&")
-			.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/\{[^}]*\}/g, "").replace(/[ \t]+/g, " ")
-				.replace(/\n\s*/g, "\n").trim();
+	var FILL_IN = /\{[^}]*\}/g;
+	// the asset texts are HTML with fill-ins: applied in this order, one after the other
+	var PLAIN_TEXT = [[/<br\s*\/?>/gi, "\n"], [/<[^>]+>/g, ""], [/&nbsp;/g, " "], [/&amp;/g, "&"], [/&lt;/g, "<"],
+		[/&gt;/g, ">"], [FILL_IN, ""], [/[ \t]+/g, " "], [/\n\s*/g, "\n"]];
+	function itemText(markup) {
+		var text = String(markup || "");
+		PLAIN_TEXT.forEach(function (rule) { text = text.replace(rule[0], rule[1]); });
+		return text.trim();
 	}
+	// a property's value as the card shows it; "" for none, zero, switched off or not a number
 	function itemValue(prop) {
-		var value = String(prop.value === undefined || prop.value === null ? "" : prop.value).trim();
-		if (!value || value === String(prop.disable_value) || !isFinite(Number(value)) || Number(value) === 0) return "";
-		var num = Number(value), text = String(Math.round(num * 100) / 100);
-		var sign = /\{s:sign\}/.test(prop.prefix || "") && num > 0 ? "+" : "";
-		return sign + text + String(prop.postfix || "").replace(/\{[^}]*\}/g, "");
+		var given = String(prop.value == null ? "" : prop.value).trim(), amount = Number(given);
+		if (!given || !amount || !isFinite(amount) || given === String(prop.disable_value)) return "";
+		var plus = amount > 0 && /\{s:sign\}/.test(prop.prefix || "") ? "+" : "";
+		var unit = String(prop.postfix || "").replace(FILL_IN, "");
+		return plus + Math.round(100 * amount) / 100 + unit;
+	}
+	// one tooltip section; null when it says nothing
+	function itemSection(props, section) {
+		var kind = section.section_type || "innate", texts = [], lines = new Map();
+		function addLine(name) {
+			var prop = props[name] || {}, hidden = /cooldown/.test(prop.css_class || "");
+			var value = prop.label && !hidden ? itemValue(prop) : "";
+			if (!value) return;
+			var line = [itemText(prop.label), value];
+			lines.set(line.join(""), lines.get(line.join("")) || line);
+		}
+		(section.section_attributes || []).forEach(function (part) {
+			if (part.loc_string) texts.push(itemText(part.loc_string));
+			[part.properties, part.elevated_properties, part.important_properties].forEach(function (names) {
+				(names || []).forEach(addLine);
+			});
+		});
+		if (!texts.length && !lines.size) return null;
+		var cooldown = kind === "active" && props.AbilityCooldown ? itemValue(props.AbilityCooldown) : "";
+		return [kind, texts.join("\n"), Array.from(lines.values()), cooldown];
 	}
 	function compactItem(item) {
-		var props = item.properties || {}, secs = [];
-		function stats(names) {
-			var out = [];
-			(names || []).forEach(function (name) {
-				var prop = props[name];
-				if (!prop || !prop.label || /cooldown/.test(prop.css_class || "")) return;
-				var value = itemValue(prop);
-				if (value) out.push([itemText(prop.label), value]);
-			});
-			return out;
-		}
-		(item.tooltip_sections || []).forEach(function (sec) {
-			var type = sec.section_type || "innate", text = [], pairs = [];
-			(sec.section_attributes || []).forEach(function (attr) {
-				if (attr.loc_string) text.push(itemText(attr.loc_string));
-				pairs = pairs.concat(stats(attr.properties), stats(attr.elevated_properties), stats(attr.important_properties));
-			});
-			var seen = {};
-			pairs = pairs.filter(function (pair) {
-				var key = pair[0] + pair[1];
-				if (seen[key]) return false;
-				seen[key] = 1;
-				return true;
-			});
-			var cooldown = type === "active" && props.AbilityCooldown ? itemValue(props.AbilityCooldown) : "";
-			if (text.length || pairs.length) secs.push([type, text.join("\n"), pairs, cooldown]);
-		});
+		var props = item.properties || {};
+		var sections = (item.tooltip_sections || []).map(function (section) {
+			return itemSection(props, section);
+		}).filter(Boolean);
 		// (no sections: the description alone)
-		if (!secs.length) {
-			var desc = item.description && (item.description.desc || item.description.passive || item.description.active);
-			if (desc) secs.push(["innate", itemText(desc), [], ""]);
-		}
-		return [itemText(item.name), item.item_tier || 0, item.cost || 0, item.item_slot_type || "", secs];
+		var about = item.description;
+		var only = !sections.length && about && (about.desc || about.passive || about.active);
+		if (only) sections.push(["innate", itemText(only), [], ""]);
+		return [itemText(item.name), item.item_tier || 0, item.cost || 0, item.item_slot_type || "", sections];
 	}
-	function itemTable(lang) {
-		if (itemsMem[lang]) return Promise.resolve(itemsMem[lang]);
-		var kept = DLRPage.read(ITEMS_PREFIX + lang, ITEMS_MS);
-		if (kept && kept.d) return Promise.resolve(itemsMem[lang] = kept.d);
-		return api("/v1/assets/items/by-type/upgrade?language=" + lang).then(function (list) {
+	function fetchItemTable(lang) {
+		return api("/v1/assets/items/by-type/upgrade?language=" + lang).then(function (assets) {
 			var table = {};
-			(list || []).forEach(function (item) {
-				if (item && item.id && item.item_slot_type && item.item_tier) table[item.id] = compactItem(item);
-			});
-			itemsMem[lang] = table;
+			(assets || []).filter(function (item) {
+				return item && item.id && item.item_slot_type && item.item_tier;
+			}).forEach(function (item) { table[item.id] = compactItem(item); });
 			DLRPage.write(ITEMS_PREFIX + lang, { d: table });
 			return table;
 		});
 	}
+	// { item id: card } of every shop item: from this page, else the storage, else deadlock-api
+	function itemTable(lang) {
+		if (itemsMem[lang]) return Promise.resolve(itemsMem[lang]);
+		var saved = DLRPage.read(ITEMS_PREFIX + lang, ITEMS_MS);
+		var table = saved && saved.d ? Promise.resolve(saved.d) : fetchItemTable(lang);
+		return table.then(function (cards) { return (itemsMem[lang] = cards); });
+	}
 	// the cards of these items ({ id: card }); another language than English that fails: the English ones
 	function itemCards(lang, ids) {
-		lang = /^[a-z]{2,20}$/.test(lang || "") ? lang : "english";
-		function pick(table) {
-			var out = {};
-			ids.forEach(function (id) { if (table[id]) out[id] = table[id]; });
-			return out;
+		function cardsIn(language) {
+			return itemTable(language).then(function (table) {
+				var picked = {};
+				ids.forEach(function (id) {
+					if (table[id]) picked[id] = table[id];
+				});
+				return picked;
+			});
 		}
-		return itemTable(lang).then(pick, function (err) {
-			return lang === "english" ? Promise.reject(err) : itemTable("english").then(pick);
+		var asked = /^[a-z]{2,20}$/.test(lang || "") ? lang : "english";
+		return cardsIn(asked).catch(function (err) {
+			return asked === "english" ? Promise.reject(err) : cardsIn("english");
 		});
 	}
 
 	// ---------- per-hero stats ----------
 
+	// which: "" / "all" (no range: null), "pre" (everything before Season 1), "cur" or a season number -> [start, end
+	// (0: still going)], unix s; null for an unknown season
 	function seasonRange(which) {
 		if (!which || which === "all") return null;
 		var list = DLRPage.seasons();
-		if (which === "pre") return [1, list[0].start]; // (everything before Season 1)
-		var picked = which === "cur" ? DLRPage.seasonAt(Date.now() / 1000)
-			: list.filter(function (season) { return String(season.n) === String(which); })[0];
-		return picked ? [picked.start, picked.end || 0] : null;
+		if (which === "pre") return [1, list[0].start];
+		var season = which === "cur" ? DLRPage.seasonAt(Date.now() / 1000) : list.find(function (one) {
+			return String(one.n) === String(which);
+		});
+		return season ? [season.start, season.end || 0] : null;
 	}
 	function rangeQuery(range) {
-		return range ? "&min_unix_timestamp=" + range[0] + (range[1] ? "&max_unix_timestamp=" + range[1] : "") : "";
+		if (!range) return "";
+		var until = range[1] ? "&max_unix_timestamp=" + range[1] : "";
+		return "&min_unix_timestamp=" + range[0] + until;
 	}
+	// no range takes every time
+	function inRange(time, range) { return !range || (time >= range[0] && (!range[1] || time < range[1])); }
 
 	// 1.98 rebuild 8 (user 2026-12-14, saved answer first): while a pv job's first pass runs (keptFirst(state), set by
-	// bridge.html kfRun), cached() answers from a kept copy however old and counts it in state.stale; the second pass
+	// bridge-pv.js kfRun), cached() answers from a kept copy however old and counts it in state.stale; the second pass
 	// (state off) then loads what was old as before
 	var kfState = null;
 	function keptFirst(state) { kfState = state || null; }
+
+	// load() kept under key as { d: data } for ttl; when it fails, a copy from before
 	function cached(key, ttl, load) {
-		var kept = DLRPage.read(key, ttl);
-		if (kept) return Promise.resolve(kept.d);
-		var old = kfState ? DLRPage.read(key) : null;
-		if (old) return kfState.stale++, Promise.resolve(old.d);
-		return load().then(function (data) {
+		var young = DLRPage.read(key, ttl), hit = young || (kfState && DLRPage.read(key));
+		if (hit) {
+			if (!young) kfState.stale += 1;
+			return Promise.resolve(hit.d);
+		}
+		function keep(data) {
 			DLRPage.write(key, { d: data });
 			return data;
-		}, function (err) {
+		}
+		function fallBack(err) {
 			var old = DLRPage.read(key);
 			return old ? old.d : Promise.reject(err);
-		});
+		}
+		return load().then(keep, fallBack);
 	}
 
-	// rows: [hero, games, wins, k, d, a, souls a game, hero damage a game, seconds played, last played, accuracy,
-	// headshot rate, total hero damage, total objective damage, total souls, last hits, denies]
+	// One hero of deadlock-api's hero-stats as [hero, games, wins, k, d, a, souls a game, hero damage a game, seconds
+	// played, last played, accuracy, headshot rate, total hero damage, total objective damage, total souls, last hits,
+	// denies]
+	function heroStatRow(stat) {
+		var games = stat.matches_played, played = stat.time_played || 0, minutes = played / 60;
+		var measured = DLRPage.aimMeasured(stat);
+		// (a rate a minute, over one game's minutes or all of them)
+		function over(rate, span) { return Math.round((rate || 0) * span); }
+		function share(part) { return Math.round(part * 1e4) / 1e4; }
+		var counts = [stat.wins, stat.kills, stat.deaths, stat.assists].map(function (n) { return n || 0; });
+		return [stat.hero_id, games].concat(counts, [
+			over(stat.networth_per_min, minutes / games), over(stat.damage_per_min, minutes / games),
+			played, stat.last_played || 0,
+			measured ? share(stat.accuracy) : null,
+			measured && typeof stat.crit_shot_rate === "number" ? share(stat.crit_shot_rate) : null,
+			stat.total_player_damage || 0, stat.total_boss_damage || 0,
+			over(stat.networth_per_min, minutes), over(stat.last_hits_per_min, minutes), over(stat.denies_per_match, games)
+		]);
+	}
+	// those rows of a season and match mode ("" all), most played first
 	function heroStats(acc, season, mode) {
-		var query = rangeQuery(seasonRange(season)) + (mode ? "&match_mode=" + mode : "");
-		return cached("dlr_pv_hs_" + acc + "_" + season + "_" + mode, 10 * MIN, function () {
-			return api("/v1/players/hero-stats?account_ids=" + acc + "&game_mode=normal" + query).then(function (list) {
-				return (list || []).filter(function (row) { return row.matches_played > 0; }).map(function (row) {
-					var mins = (row.time_played || 0) / 60, per = mins / row.matches_played, aim = DLRPage.aimMeasured(row);
-					return [row.hero_id, row.matches_played, row.wins || 0, row.kills || 0, row.deaths || 0, row.assists || 0,
-						Math.round((row.networth_per_min || 0) * per), Math.round((row.damage_per_min || 0) * per),
-						row.time_played || 0, row.last_played || 0,
-						aim ? Math.round(row.accuracy * 1e4) / 1e4 : null,
-						aim && typeof row.crit_shot_rate === "number" ? Math.round(row.crit_shot_rate * 1e4) / 1e4 : null,
-						row.total_player_damage || 0, row.total_boss_damage || 0, Math.round((row.networth_per_min || 0) * mins),
-						Math.round((row.last_hits_per_min || 0) * mins), Math.round((row.denies_per_match || 0) * row.matches_played)];
-				}).sort(function (a, b) { return b[1] - a[1]; });
+		var path = "/v1/players/hero-stats?account_ids=" + acc + "&game_mode=normal" + rangeQuery(seasonRange(season));
+		if (mode) path += "&match_mode=" + mode;
+		function load() {
+			return api(path).then(function (answer) {
+				var out = [];
+				for (var stat of answer || []) if (stat.matches_played > 0) out.push(heroStatRow(stat));
+				return out.sort(function (a, b) { return b[1] - a[1]; });
 			});
-		});
+		}
+		return cached("dlr_pv_hs_" + acc + "_" + season + "_" + mode, 10 * MIN, load);
 	}
 
 	// ---------- you vs your rank (showcase tab) ----------
@@ -1592,39 +1786,48 @@ var DLRPV = (function () {
 	// only, list) normal games more than hero-stats', games / wins / K/D/A / souls / last hits / denies / seconds come
 	// from those games; damage stays hero-stats' (the history has none): hn = [its games, its seconds], so per match / per
 	// minute damage divide by hero-stats' own games and time)
+
+	// where each total is in a heroStats row
+	var TOTAL_COLUMNS = [1, 2, 3, 4, 5, 13, 12, 14, 15, 16, 8];
+	// which totals the history also has, and its column for each (null: one a match)
+	var TOTALS_FROM_HISTORY = [[0, null], [1, "win"], [2, "k"], [3, "d"], [4, "a"], [7, "nw"], [8, "lh"], [9, "dn"],
+		[10, "dur"]];
+
+	function sumColumn(rows, at) {
+		return rows.reduce(function (sum, one) { return sum + (one[at] || 0); }, 0);
+	}
+	// accuracy and headshot rate over the heroes that have both, each by its games: [accuracy, headshot rate] as
+	// [value, percentile (not known here)], null without any
+	function shotAverages(rows) {
+		var measured = rows.filter(function (one) { return typeof one[10] === "number" && typeof one[11] === "number"; });
+		var games = sumColumn(measured, 1);
+		return [10, 11].map(function (at) {
+			if (!games) return null;
+			var weighted = measured.reduce(function (sum, one) { return sum + one[at] * one[1]; }, 0);
+			return [Math.round(weighted / games * 1e4) / 1e4, null];
+		});
+	}
 	function stats(acc, hero, list) {
 		return heroStats(acc, "all", "").then(function (rows) {
-			var sel = hero ? rows.filter(function (row) {
-				return row[0] === hero;
-			}) : rows, totals = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-			var shoot = [0, 0, 0];
-			sel.forEach(function (row) {
-				totals[0] += row[1]; totals[1] += row[2]; totals[2] += row[3]; totals[3] += row[4]; totals[4] += row[5];
-				totals[5] += row[13]; totals[6] += row[12]; totals[7] += row[14]; totals[8] += row[15];
-				totals[9] += row[16]; totals[10] += row[8];
-				if (typeof row[10] === "number" && typeof row[11] === "number") {
-					shoot[0] += row[1];
-					shoot[1] += row[10] * row[1];
-					shoot[2] += row[11] * row[1];
-				}
-			});
+			var picked = hero ? rows.filter(function (one) { return one[0] === hero; }) : rows;
+			var totals = TOTAL_COLUMNS.map(function (at) { return sumColumn(picked, at); });
 			var normal = (list || []).filter(function (m) {
 				return !m[M.nat] && counted(m) && (!hero || m[M.hero] === hero);
-			}), hsGames = null;
+			});
+			var out = { t: totals, h: rows.map(function (one) { return [one[0], one[1]]; }) };
 			if (normal.length > totals[0]) {
-				hsGames = [totals[0], totals[10]];
-				[0, 1, 2, 3, 4, 7, 8, 9, 10].forEach(function (i) { totals[i] = 0; });
-				normal.forEach(function (m) {
-					totals[0]++; totals[1] += m[M.win] ? 1 : 0;
-					totals[2] += m[M.k] || 0; totals[3] += m[M.d] || 0; totals[4] += m[M.a] || 0;
-					totals[7] += m[M.nw] || 0; totals[8] += m[M.lh] || 0; totals[9] += m[M.dn] || 0; totals[10] += m[M.dur] || 0;
+				out.hn = [totals[0], totals[10]];
+				TOTALS_FROM_HISTORY.forEach(function (from) {
+					var name = from[1];
+					totals[from[0]] = !name ? normal.length : name === "win" ? normal.filter(function (m) { return m[M.win]; }).length
+						: sumColumn(normal, M[name]);
 				});
 			}
-			var kept = !hero && typeof stored === "function" ? stored(acc) : null, prof = kept && kept.p;
-			var out = { t: totals, h: rows.map(function (row) { return [row[0], row[1]]; }) };
-			if (hsGames) out.hn = hsGames;
-			out.acc = prof && prof.acc ? prof.acc : shoot[0] ? [Math.round(shoot[1] / shoot[0] * 1e4) / 1e4, null] : null;
-			out.hs = prof && prof.hs ? prof.hs : shoot[0] ? [Math.round(shoot[2] / shoot[0] * 1e4) / 1e4, null] : null;
+			// (all heroes: the profile's own numbers, with their percentiles, when the bridge has them)
+			var saved = !hero && typeof stored === "function" ? stored(acc) : null, profile = (saved && saved.p) || {};
+			var shots = shotAverages(picked);
+			out.acc = profile.acc || shots[0];
+			out.hs = profile.hs || shots[1];
 			return out;
 		});
 	}
@@ -1733,40 +1936,62 @@ var DLRPV = (function () {
 	// for 60 players is ~0.5 MB, which a slow or cut line may never get whole), names kept (NAMES_KEY, NAMES_MAX, the
 	// newest) so a failed answer still has the ones known before
 	var STEAM_CHUNK = 15, NAMES_KEY = "dlr_pv_names", NAMES_MAX = 3000;
-	// (1.98 rebuild 5) the names kept from earlier answers, without asking: {account: {n, f: [], old: 1}}
-	function steamKnown(accs) {
-		var known = (DLRPage.read(NAMES_KEY, 365 * DAYMS) || {}).m || {}, out = {};
-		accs.forEach(function (acc) { if (known[acc]) out[acc] = { n: known[acc][0], f: [], old: 1 }; });
+	// account -> [name, when it was answered]
+	function keptNames() {
+		var saved = DLRPage.read(NAMES_KEY, 365 * DAYMS);
+		return (saved && saved.m) || {};
+	}
+	function keepNames(names) {
+		var accounts = Object.keys(names), surplus = accounts.length - NAMES_MAX;
+		if (surplus > 0) {
+			accounts.sort(function (a, b) { return names[a][1] - names[b][1]; });
+			accounts.slice(0, surplus).forEach(function (acc) { delete names[acc]; });
+		}
+		DLRPage.write(NAMES_KEY, { m: names });
+	}
+	// (1.98 rebuild 5) the names kept from earlier answers, without asking: {account: {n, f: [], old: 1}}; into adds
+	// them to profiles already there
+	function steamKnown(accs, names, into) {
+		var from = names || keptNames(), out = into || {};
+		for (var acc of accs) {
+			var entry = from[acc];
+			if (entry && !out[acc]) out[acc] = { n: entry[0], f: [], old: 1 };
+		}
 		return out;
 	}
+	// {account: {n: name, f: [friend accounts]}} of these accounts
 	function steamProfiles(accs) {
 		if (!accs.length) return Promise.resolve({});
-		var known = (DLRPage.read(NAMES_KEY, 365 * DAYMS) || {}).m || {}, parts = [];
-		for (var i = 0; i < accs.length; i += STEAM_CHUNK) parts.push(accs.slice(i, i + STEAM_CHUNK));
-		return Promise.all(parts.map(function (ids) {
-			return api("/v1/players/steam?account_ids=" + ids.join(",")).then(function (list) {
-				return list || [];
-			}, function () { return []; });
-		})).then(function (lists) {
-			var byAcc = {}, got = 0;
-			lists.forEach(function (list) {
-				list.forEach(function (player) {
-					byAcc[player.account_id] = { n: player.personaname || "", f: (player.friends || []).map(function (friend) {
-						return friend.account_id;
-					}) };
-					if (player.personaname) { known[player.account_id] = [player.personaname, Date.now()]; got++; }
+		var names = keptNames(), requests = [];
+		function none() { return []; }
+		for (var from = 0; from < accs.length; from += STEAM_CHUNK)
+			requests.push(api("/v1/players/steam?account_ids=" + accs.slice(from, from + STEAM_CHUNK).join(",")).catch(none));
+		return Promise.all(requests).then(function (answers) {
+			var profiles = {}, named = 0;
+			answers.forEach(function (answer) {
+				(answer || []).forEach(function (player) {
+					var id = player.account_id, name = player.personaname || "";
+					var friends = (player.friends || []).map(function (friend) { return friend.account_id; });
+					profiles[id] = { n: name, f: friends };
+					if (!name) return;
+					names[id] = [name, Date.now()];
+					named += 1;
 				});
 			});
-			accs.forEach(function (acc) { if (!byAcc[acc] && known[acc]) byAcc[acc] = { n: known[acc][0], f: [], old: 1 }; });
-			if (got) {
-				var keys = Object.keys(known);
-				if (keys.length > NAMES_MAX) keys.sort(function (a, b) {
-					return known[a][1] - known[b][1];
-				}).slice(0, keys.length - NAMES_MAX).forEach(function (acc) { delete known[acc]; });
-				DLRPage.write(NAMES_KEY, { m: known });
-			}
-			return byAcc;
+			steamKnown(accs, names, profiles);
+			if (named) keepNames(names);
+			return profiles;
 		});
+	}
+
+	// The K/D/A sums of some games: known = how many had numbers
+	function newTally() { return { games: 0, wins: 0, known: 0, sums: [0, 0, 0] }; }
+	function addGame(tally, m, kda) {
+		tally.games += 1;
+		tally.wins += m[M.win];
+		if (!kda) return;
+		tally.known += 1;
+		kda.forEach(function (value, i) { tally.sums[i] += value || 0; });
 	}
 
 	// { r: [[account, name, games, wins, last played together, friend, badge (tier * 10 + subrank, 0 none, -1 unknown),
@@ -2173,83 +2398,99 @@ var DLRPV = (function () {
 		});
 	}
 
-	function loadMates(acc, side, season, sb, mode) {
-		var query = rangeQuery(seasonRange(season)) + "&min_matches_played=2";
-		// deadlock-api's party flag is missing for some accounts' matches (same_party=true answers [] for them, while the
-		// same query for a friend lists them): then the plain same-team list is used, and only the Steam friends of this
-		// player, or the rows shared.js partyLike counts, are kept as the people they play with (est). Missing = no party
-		// row for all time: a season that is empty for a player with party data had no party games
-		var est = 0;
-		// (party / solo count every party mate on record, not only the listed ones: a = their accounts, p = the match ids)
-		var partyAccs = [], partyGames = [];
-		function partyIn(rows) {
-			var ids = {};
-			rows.forEach(function (row) { row[3].forEach(function (id) { ids[id] = 1; }); });
-			return { a: rows.map(function (row) { return row[0]; }), p: Object.keys(ids).map(Number) };
-		}
-		function rowsOf(list) {
-			return (list || []).map(function (row) {
-				return [side === "with" ? row.mate_id : row.enemy_id, row.matches_played, row.wins || 0, row.matches || []];
-			})
-				.sort(function (a, b) { return b[1] - a[1]; });
-		}
-		// (1.75: deadlock-api's list is kept under a key of its own, without the kept-scoreboard count: a newly saved
-		// scoreboard only redoes the merge below, and a failed ask (429 hold, network) falls back to the kept list.
-		// Before, each new scoreboard made a new key, so a failure had nothing to fall back to: "Could not load")
-		// (1.98 rebuild 4: an account without party data is asked the plain list at once for SP_EMPTY_MS (the empty ask
-		// cost 7-9 s every time); the page's kept flag "dlr_pv_spe2_<acc>" (also written by bridge.html partyMates)
-		var spEmpty = side === "with" && !!DLRPage.read(SP_EMPTY + acc, SP_EMPTY_MS);
-		var load = cached("dlr_pv_mtl2_" + acc + "_" + side + "_" + season, 15 * MIN, function () {
-			function plain() {
-				// (the player's own friend list, to find friends below the 60 most played: not waited for long, the kept
-				// marks stand in)
-				var own = steamProfiles([Number(acc)]);
-				return api("/v1/players/" + acc + "/mate-stats?" + query.slice(1)).then(function (all) {
-					return Promise.race([own, new Promise(function (ok) { setTimeout(ok, STEAM_GRACE_MS); })]).then(function (profiles) {
-						var friends = keptFriends(acc), rows = rowsOf(all);
-						(((profiles || {})[acc] || {}).f || []).forEach(function (id) { friends[id] = 1; });
-						var mine = rows.filter(function (row) { return friends[row[0]] || DLRPage.partyLike(row[1], row[3]); });
-						var out = partyIn(mine);
-						// (kept: the 60 most played, plus every row that counts)
-						out.r = rows.filter(function (row, i) { return i < 60 || mine.indexOf(row) >= 0; });
-						out.est = 1;
-						return out;
-					});
-				});
-			}
-			if (spEmpty) return plain();
-			// (party mates: 1 game is asked for, so the boxes count every party game; the list starts at 2)
-			var req = side === "with" ? api("/v1/players/" + acc + "/mate-stats?same_party=true" +
-				query.replace("min_matches_played=2", "min_matches_played=1"))
-				: api("/v1/players/" + acc + "/enemy-stats?" + query.slice(1));
-			return req.then(function (list) {
-				var every = rowsOf(list), rows = side === "with" ? every.filter(function (row) { return row[1] >= 2; }) : every;
-				function none() {
-					DLRPage.write(SP_EMPTY + acc, { d: 1 });
-					return plain();
-				}
-				function known() {
-					var out = partyIn(every);
-					out.r = rows.slice(0, 60);
-					out.est = 0;
-					return out;
-				}
-				if (side !== "with") return { r: rows.slice(0, 60), est: 0 };
-				if (every.length) return known();
-				if (season === "all") return none();
-				return api("/v1/players/" + acc + "/mate-stats?same_party=true&min_matches_played=1").then(function (ever) {
-					return (ever || []).length ? known() : none();
-				});
-			});
-		}).then(function (kept) {
-			est = kept.est;
-			partyAccs = kept.a || [];
-			partyGames = kept.p || [];
-			// (copies: the merge below replaces rows, never edits the kept ones)
-			return kept.r.map(function (row) { return [row[0], row[1], row[2], (row[3] || []).slice()]; });
+	// a promise's value if it is there within STEAM_GRACE_MS, else nothing
+	function withinGrace(promise) {
+		return Promise.race([promise, new Promise(function (ok) { setTimeout(ok, STEAM_GRACE_MS); })]);
+	}
+	// deadlock-api's mate-stats / enemy-stats rows as [account, games, wins, [match ids]], most games first
+	function mateStatRows(answer, side) {
+		var who = side === "with" ? "mate_id" : "enemy_id";
+		var rows = (answer || []).map(function (stat) {
+			return [stat[who], stat.matches_played, stat.wins || 0, stat.matches || []];
 		});
+		rows.sort(function (a, b) { return b[1] - a[1]; });
+		return rows;
+	}
+	// What is kept for Teammates: r the rows shown; est 1 when they are a guess at the party; a / p the accounts and the
+	// match ids of every party mate on record, not only the listed ones (party / solo count them all)
+	function partyRecord(party, shown, est) {
+		var games = new Set();
+		party.forEach(function (row) { row[3].forEach(function (id) { games.add(Number(id)); }); });
+		return {
+			a: party.map(function (row) { return row[0]; }),
+			p: Array.from(games).sort(function (a, b) { return a - b; }),
+			r: shown,
+			est: est
+		};
+	}
+	// deadlock-api's party flag is missing for some accounts' matches (same_party=true answers [] for them, while the
+	// same query for a friend lists them): then the plain same-team list is used, and only the Steam friends of this
+	// player, or the rows shared.js partyLike counts, are kept as the people they play with (est). Missing = no party
+	// row for all time: a season that is empty for a player with party data had no party games
+	function estimatedParty(acc, range) {
+		// (the player's own friend list, to find friends below the 60 most played: not waited for long, the kept marks
+		// stand in)
+		var steam = steamProfiles([Number(acc)]);
+		var path = "/v1/players/" + acc + "/mate-stats?" + (range + "&min_matches_played=2").slice(1);
+		return api(path).then(function (answer) {
+			return withinGrace(steam).then(function (profiles) {
+				var friends = keptFriends(acc), rows = mateStatRows(answer, "with");
+				var own = profiles && profiles[acc];
+				((own && own.f) || []).forEach(function (id) { friends[id] = 1; });
+				var likely = new Set(rows.filter(function (row) {
+					return friends[row[0]] || DLRPage.partyLike(row[1], row[3]);
+				}));
+				// (shown: the 60 most played, plus every row that counts)
+				var shown = rows.filter(function (row, at) { return at < 60 || likely.has(row); });
+				return partyRecord(Array.from(likely), shown, 1);
+			});
+		});
+	}
+	// the party list from deadlock-api's own flag, the estimate when it has none
+	function flaggedParty(acc, season, range) {
+		function estimate() { return estimatedParty(acc, range); }
+		// (1.98 rebuild 4: an account without party data is asked the plain list at once for SP_EMPTY_MS (the empty ask
+		// cost 7-9 s every time); the page's kept flag "dlr_pv_spe2_<acc>" (also written by bridge-ranks.js partyMates))
+		if (DLRPage.read(SP_EMPTY + acc, SP_EMPTY_MS)) return estimate();
+		var base = "/v1/players/" + acc + "/mate-stats?same_party=true";
+		// (party mates: 1 game is asked for, so the boxes count every party game; the list starts at 2)
+		return api(base + range + "&min_matches_played=1").then(function (answer) {
+			var every = mateStatRows(answer, "with");
+			function listed() {
+				var shown = every.filter(function (row) { return row[1] >= 2; }).slice(0, 60);
+				return partyRecord(every, shown, 0);
+			}
+			function unflagged() {
+				DLRPage.write(SP_EMPTY + acc, { d: 1 });
+				return estimate();
+			}
+			if (every.length) return listed();
+			if (season === "all") return unflagged();
+			return api(base + "&min_matches_played=1").then(function (ever) {
+				return (ever || []).length ? listed() : unflagged();
+			});
+		});
+	}
+	// Kept under a key of its own, without the kept-scoreboard count (1.75): a newly saved scoreboard only redoes the
+	// merge in loadMates, and a failed ask (429 hold, network) falls back to the kept list.
+	function mateList(acc, side, season) {
+		return cached("dlr_pv_mtl2_" + acc + "_" + side + "_" + season, 15 * MIN, function () {
+			var range = rangeQuery(seasonRange(season));
+			if (side === "with") return flaggedParty(acc, season, range);
+			var path = "/v1/players/" + acc + "/enemy-stats?" + (range + "&min_matches_played=2").slice(1);
+			return api(path).then(function (answer) {
+				return { r: mateStatRows(answer, side).slice(0, 60), est: 0 };
+			});
+		});
+	}
+
+	function loadMates(acc, side, season, sb, mode) {
+		var load = mateList(acc, side, season);
 		return Promise.all([load, history(acc, false).catch(function () { return { d: [] }; })]).then(function (both) {
-			var list = both[0], mh = both[1].d, startOf = {}, byId = {};
+			var kept = both[0], mh = both[1].d, startOf = {}, byId = {};
+			var est = kept.est, partyAccs = kept.a || [], partyGames = kept.p || [];
+			// (copies: the merge below replaces rows, never edits the kept ones)
+			var list = kept.r.map(function (row) { return [row[0], row[1], row[2], (row[3] || []).slice()]; });
 			// (build 160: the game-only matches with a read scoreboard and teams join the history here)
 			var sbx = sbGames(acc, mh, sb);
 			if (sbx.length) mh = mh.concat(sbx.map(function (entry) { return entry[0]; })).sort(function (a, b) {
@@ -2262,14 +2503,14 @@ var DLRPV = (function () {
 			// (my overall win % over the same time range, for the "with / against them" difference)
 			var range = seasonRange(season), all = [0, 0, 0, 0, 0];
 			// (Vanilla: [game-only matches counted, game-only matches without a scoreboard with teams] in the range)
-			var inR1 = function (match) { return !(range && (match[M.t] < range[0] || (range[1] && match[M.t] >= range[1]))); };
+			var inR1 = function (match) { return inRange(match[M.t], range); };
 			// [2]: game-only matches not counted at all (bots, Street Brawl, lobbies...), [3]: the game's rows kept here
 			var vn = sb ? [sbx.filter(function (entry) { return counted(entry[0]) && inR1(entry[0]); }).length,
 				sbx.left.filter(inR1).length,
 				(sbx.all || []).filter(function (match) { return !counted(match) && inR1(match); }).length,
 				natives(acc).length] : null;
 			mh.forEach(function (m) {
-				if (!counted(m) || (range && (m[M.t] < range[0] || (range[1] && m[M.t] >= range[1])))) return;
+				if (!counted(m) || !inR1(m)) return;
 				all[0]++; all[1] += m[M.win];
 				if (m[M.nat] !== 1) { all[2] += m[M.k] || 0; all[3] += m[M.d] || 0; all[4] += m[M.a] || 0; }
 			});
@@ -2298,7 +2539,7 @@ var DLRPV = (function () {
 				steamP = steamProfiles(steamAccs).then(function (p) { steamIn = p; return p; });
 			return ranks.then(function (badges) {
 				// (a short grace: Steam's answer close behind the ranks still goes in the first answer)
-				return steamIn ? badges : Promise.race([steamP, new Promise(function (ok) { setTimeout(ok, STEAM_GRACE_MS); })])
+				return steamIn ? badges : withinGrace(steamP)
 					.then(function () { return badges; });
 			}).then(function (badges) {
 				if (steamIn) return steamP.then(function (p) { return [p, badges, 0]; });
@@ -2362,58 +2603,42 @@ var DLRPV = (function () {
 				var out = { r: rows, f: mode || undefined, e: est, vn: vn, rp: rankAsk.length ? rankAsk : undefined, nl: namesLate || undefined,
 					miss: list.some(function (row) { return !(profiles[row[0]] && profiles[row[0]].n); }) ? 1 : 0 };
 				if (side === "with") {
-					var seasonSpan = seasonRange(season), party = {};
-					list.forEach(function (row) { row[3].forEach(function (id) { party[id] = 1; }); });
-					partyGames.forEach(function (id) { party[id] = 1; });
+					var seasonSpan = seasonRange(season), party = new Set(partyGames), unlisted = new Set(partyAccs);
+					list.forEach(function (row) {
+						row[3].forEach(function (id) { party.add(id); });
+					});
 					// (game-only matches with a party mate who has no row)
-					var unlisted = {};
-					partyAccs.forEach(function (id) { unlisted[id] = 1; });
 					sbx.forEach(function (entry) {
-						if (entry[1].some(function (id) { return unlisted[id]; })) party[entry[0][M.id]] = 1;
+						if (entry[1].some(function (id) { return unlisted.has(id); })) party.add(entry[0][M.id]);
 					});
-					var split = [0, 0, 0, 0], partyKda = [0, 0, 0, 0], soloKda = [0, 0, 0, 0], loaded = [0, 0];
-					mh.forEach(function (m) {
-						if (!counted(m) || (seasonSpan && (m[M.t] < seasonSpan[0] || (seasonSpan[1] && m[M.t] >= seasonSpan[1])))) return;
-						// (PROBE 1.62: loaded game-only matches (M.nat 2) by card: loaded = [In a party, Solo])
-						if (m[M.nat] === 2) loaded[party[m[M.id]] ? 0 : 1]++;
-						if (party[m[M.id]]) {
-							split[0]++; split[1] += m[M.win];
-							if (m[M.nat] !== 1) {
-								partyKda[0] += m[M.k] || 0;
-								partyKda[1] += m[M.d] || 0;
-								partyKda[2] += m[M.a] || 0;
-								partyKda[3]++;
-							}
-						} else {
-							split[2]++; split[3] += m[M.win];
-							if (m[M.nat] !== 1) {
-								soloKda[0] += m[M.k] || 0;
-								soloKda[1] += m[M.d] || 0;
-								soloKda[2] += m[M.a] || 0;
-								soloKda[3]++;
-							}
-						}
+				// [games, wins] and the K/D/A, over the games that have them, of the party games and of the solo ones
+				var together = newTally(), alone = newTally(), loaded = [0, 0];
+				mh.forEach(function (m) {
+					if (!counted(m) || !inRange(m[M.t], seasonSpan)) return;
+					var inParty = party.has(m[M.id]);
+					// (PROBE 1.62: loaded game-only matches (M.nat 2) by card: loaded = [In a party, Solo])
+					if (m[M.nat] === 2) loaded[inParty ? 0 : 1] += 1;
+					addGame(inParty ? together : alone, m, m[M.nat] !== 1 ? [m[M.k], m[M.d], m[M.a]] : null);
+				});
+				// (1.60 rebuild, user 2026-12-09: Vanilla: the game-only matches without a scoreboard with teams ("not yet")
+				// count as solo, games and wins too, with estimated K/D/A (kdaRates); opening one moves it to its real card.
+				// s[12..15]: [those games, their estimated kills, deaths, assists])
+				var guessed = newTally();
+				if (sb) {
+					var estimate = kdaRates(mh);
+					sbx.left.forEach(function (m) {
+						if (!inRange(m[M.t], seasonSpan)) return;
+						var numbers = estimate(m);
+						addGame(alone, m, numbers);
+						addGame(guessed, m, numbers);
 					});
-					// (1.60 rebuild, user 2026-12-09: Vanilla: the game-only matches without a scoreboard with teams ("not
-					// yet") count as solo, games and wins too, with estimated K/D/A (kdaRates); opening one moves it to its
-					// real card. s[12..15]: [those games, their estimated kills, deaths, assists])
-					var estimated = [0, 0, 0, 0];
-					if (sb) {
-						var estimate = kdaRates(mh);
-						sbx.left.forEach(function (m) {
-							if (seasonSpan && (m[M.t] < seasonSpan[0] || (seasonSpan[1] && m[M.t] >= seasonSpan[1]))) return;
-							var est = estimate(m);
-							split[2]++; split[3] += m[M.win];
-							soloKda[0] += est[0]; soloKda[1] += est[1]; soloKda[2] += est[2]; soloKda[3]++;
-							estimated[0]++; estimated[1] += est[0]; estimated[2] += est[1]; estimated[3] += est[2];
-						});
-					}
-					function round1(value) { return Math.round(value * 10) / 10; }
-					// (then my kills, deaths, assists in the party games and in the solo games: s[4..6], s[7..9]; then how many
-					// of each have them: s[10], s[11])
-					split.push(partyKda[0], partyKda[1], partyKda[2], round1(soloKda[0]), round1(soloKda[1]), round1(soloKda[2]),
-						partyKda[3], soloKda[3], estimated[0], round1(estimated[1]), round1(estimated[2]), round1(estimated[3]));
-					// PROBE (1.60 rebuild 7, user 2026-12-09): why Solo + In a party is below the header's matches,
+				}
+				function round1(value) { return Math.round(value * 10) / 10; }
+				// s: [party games, wins, solo games, wins, my kills, deaths, assists in the party games [4..6], in the solo games
+				// [7..9], how many of each have them [10] [11], then guessed [12..15]]
+				var split = [together.games, together.wins, alone.games, alone.wins].concat(together.sums,
+					alone.sums.map(round1), [together.known, alone.known, guessed.games], guessed.sums.map(round1));
+				// PROBE (1.60 rebuild 7, user 2026-12-09): why Solo + In a party is below the header's matches,
 					// and which modes deadlock-api's own rows have. vn[4]: a text the game logs
 					if (vn) try { vn[4] = mtParts(acc, both[1].d, sbx, seasonSpan, split[0] + split[2]) + " | loaded in cards: " +
 						loaded[0] + " party, " + loaded[1] + " solo" + ldWho();
@@ -2600,41 +2825,36 @@ var DLRPV = (function () {
 	}
 
 	// ---------- rank history ----------
-	// one season's rank, match by match, for the profile's native chart: { s: season shown, ss: seasons with ranked
-	// matches, p: [level after each match, oldest first] (level = (tier-1)*6 + subrank-1 + share of the subrank; at
-	// most RH_MAX of them, evenly picked, the last always kept), b: [first badge, last badge] }
-	var RH_MAX = 120;
+	// Which ranked matches count, their points, and the profile's chart of a season (rankHistory).
+
 	// build 147: the ranked matches that count for a player's rank line and season numbers. A season with deadlock-api
 	// placement flags: its first 8 ranked matches are placements (no rank yet): left out. Your own account (the
 	// settings' me): a match deadlock-api has no points for takes the points the mod kept (settings pg: the game's
 	// Ranked page list / post-game screen), so it's on the line and counted; its badge may be 0 (the chart works it
 	// out from the line). -> { place: {id or "t"+start: 1}, pts: {id: points} }
 	function rankedFix(acc, list) {
-		var pts = {}, bySeason = {}, calc = {};
 		// (build 148: with the game's own rows too: deadlock-api lacks some placements, so its first 8 ranked matches of
 		// season 1 held rated ones; 1.47 left no season 1 point and the chart fell back to season 2)
 		if (acc && typeof withNatives === "function") list = withNatives(acc, list);
-		var place = placements(list);
-		list.forEach(function (m) {
-			if ((m[M.mode] !== 4 && m[M.mode] !== 8) || !m[M.t]) return;
-			var season = DLRPage.seasonAt(m[M.t]).n;
-			(bySeason[season] = bySeason[season] || []).push(m);
-		});
+		var place = placements(list), seasons = rankedBySeason(list), pts = {}, calc = {};
 		// (build 148: a finished season's rated match deadlock-api has no points for (any profile) takes the season's
 		// rules: a loss -base (0 with a shield used), a win +base plus the streak bonus (+70 at the 3rd win in a row,
 		// then 90 / 110 / 130). Season 1 (deadlock-api's ranked_delta on season 1 rows): base 300, same bonus as season 2
 		// (350). The current season is left to the mod's own calculation (rkState). Kept points still win (below))
-		var curS = DLRPage.seasonAt(Math.floor(Date.now() / 1000)).n;
-		Object.keys(bySeason).forEach(function (season) {
-			var base = DLRPage.RANK_BASE[season], run = 0;
-			if (!base || Number(season) === curS) return;
-			bySeason[season].slice().sort(function (x, y) { return x[M.t] - y[M.t]; }).forEach(function (m) {
-				if (m[M.mode] !== 4 || place[placeKey(m)]) return;
-				run = m[M.win] ? run + 1 : 0;
+		var running = DLRPage.seasonAt(Math.floor(Date.now() / 1000)).n;
+		Object.keys(seasons).forEach(function (season) {
+			var base = DLRPage.RANK_BASE[season], inARow = 0;
+			if (!base || Number(season) === running) return;
+			seasons[season].filter(function (m) {
+				return m[M.mode] === 4 && !place[placeKey(m)];
+			}).forEach(function (m) {
+				inARow = m[M.win] ? inARow + 1 : 0;
 				// (game-only rows too: their id is the game's or minus their start, as withNatives gives them)
-				if (typeof m[M.delta] === "number" || !m[M.id]) return;
-				pts[m[M.id]] = m[M.win] ? DLRPage.winPts(season, run) : m[M.prot] ? 0 : -base;
-				calc[m[M.id]] = 1;
+				var id = m[M.id];
+				if (!id || typeof m[M.delta] === "number") return;
+				var lost = m[M.prot] ? 0 : -base;
+				pts[id] = m[M.win] ? DLRPage.winPts(season, inARow) : lost;
+				calc[id] = 1;
 			});
 		});
 		try {
@@ -2668,84 +2888,116 @@ var DLRPV = (function () {
 		return { pts: pts, F: fix };
 	}
 
+	// ---------- the native rank chart ----------
+	// one season's rank, match by match, for the profile's native chart: { t0, t1: the season's start and the next one's
+	// (build 146: the mod adds only its own matches in between), s: season shown, ss: seasons with ranked matches,
+	// p: [level after each match, oldest first] (level = (tier-1)*6 + subrank-1 + share of the subrank; at most RH_MAX of
+	// them, evenly picked, the last always kept), b: [first badge, last badge], st: seasonNumbers, hm: hoverRow of each }
+	var RH_MAX = 120;
+
+	// every step-th of the points, and the last one
+	function thinned(points) {
+		var step = Math.max(1, points.length / RH_MAX), out = [];
+		for (var at = 0; at < points.length; at += step) out.push(points[Math.floor(at)]);
+		var last = points[points.length - 1];
+		if (last && out[out.length - 1] !== last) out.push(last);
+		return out;
+	}
+
+	// the season's ranked numbers: [games, wins, kills, deaths, assists, rank points won in all, longest win streak,
+	// rank points of the best match, longest loss streak, the streak now (+wins / -losses in a row)]. rated: the season's
+	// ranked matches without the placements (build 147), oldest first
+	function seasonNumbers(rated, fix) {
+		var games = 0, wins = 0, kills = 0, deaths = 0, assists = 0, total = 0, best = 0;
+		var streak = 0, longestWins = 0, longestLosses = 0;
+		rated.forEach(function (m) {
+			var points = deltaOf(fix, m);
+			// (build 148: a game-only row counts once it has points (a finished season's take the rules); the current
+			// season's join through the mod's own count (seasonNums), as before)
+			if (m[M.nat] && points === null) return;
+			games += 1;
+			if (m[M.win]) {
+				wins += 1;
+				streak = Math.max(streak, 0) + 1;
+			} else streak = Math.min(streak, 0) - 1;
+			longestWins = Math.max(longestWins, streak);
+			longestLosses = Math.max(longestLosses, -streak);
+			kills += m[M.k] || 0;
+			deaths += m[M.d] || 0;
+			assists += m[M.a] || 0;
+			total += points || 0;
+			best = Math.max(best, points || 0);
+		});
+		return [games, wins, kills, deaths, assists, total, longestWins, best, longestLosses, streak];
+	}
+
+	// A chart point's match, for the chart's hover (as rank-history.html draws them): [match id, hero, win, rank points,
+	// k, d, a, badge after, placement, demotion protection used, souls, start, 1 when the points are the season's rules
+	// (build 149: "~")]. point: [start, level, badge, season]
+	function hoverRow(point, m, fix) {
+		var start = point[0], badge = point[2];
+		if (!m) return [0, 0, -1, null, 0, 0, 0, badge, 0, 0, 0, start];
+		function or0(name) { return m[M[name]] || 0; }
+		var byRules = typeof m[M.delta] !== "number" && fix.calc[m[M.id]];
+		return [Math.max(m[M.id], 0), m[M.hero], m[M.win], deltaOf(fix, m), or0("k"), or0("d"), or0("a"), badge, or0("cal"),
+			or0("prot"), or0("nw"), start, byRules ? 1 : 0];
+	}
+
 	function rankHistory(acc, season) {
-		return Promise.all([history(acc, false), DLRPage.loadSeasons()]).then(function (both) {
+		var both = [history(acc, false), DLRPage.loadSeasons()];
+		return Promise.all(both).then(function (ready) {
 			// (build 148: with the game's own rows: a finished season's match only the game has (season 1's 10/18 loss)
 			// takes the season's rules and is on the line, in the hover and counted)
-			both[0] = { d: withNatives(acc, both[0].d) };
-			var points = rankPoints(acc, both[0].d), pts = points.pts, fix = points.F;
-			var kept = typeof stored === "function" ? stored(acc) : null, rank = kept && kept.g;
-			var all = DLRPage.curve(pts, rank ? [rank[0], rank[1]] : null), seasons = [];
-			all.forEach(function (point) { if (seasons.indexOf(point[3]) < 0) seasons.push(point[3]); });
+			var all = withNatives(acc, ready[0].d), rank = rankPoints(acc, all), fix = rank.F;
+			// (the rank the bridge knows now, from what it has kept: [badge, points])
+			var now = ((typeof stored === "function" && stored(acc)) || {}).g;
+			var curve = DLRPage.curve(rank.pts, now ? [now[0], now[1]] : null);
+			var seasons = Array.from(new Set(curve.map(function (point) { return point[3]; })));
 			// (build 148: a season asked for that has no point gets nothing, not the newest season's line and numbers)
-			if (season && seasons.indexOf(season) < 0) return { t0: 0, t1: 0, s: season, ss: seasons, p: [],
-				b: [0, 0], st: null, hm: [] };
-			var cur = seasons.indexOf(season) >= 0 ? season : seasons[seasons.length - 1] || 0;
-			var mine = all.filter(function (point) {
-				return point[3] === cur;
-			}), step = Math.max(1, mine.length / RH_MAX), out = [];
-			for (var i = 0; i < mine.length; i += step) out.push(mine[Math.floor(i)]);
-			if (mine.length && out[out.length - 1] !== mine[mine.length - 1]) out.push(mine[mine.length - 1]);
-			// the season's ranked numbers: [games, wins, kills, deaths, assists, rank points won in all, longest win streak,
-			// rank points of the best match, longest loss streak, the streak now (+wins / -losses in a row)]
-			var nums = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], run = 0, lost = 0;
-			// (build 147: placements left out: the season's games are the rated ones; kept points fill missing ones)
-			both[0].d.filter(function (m) {
-				return m[M.mode] === 4 && m[M.t] && DLRPage.seasonAt(m[M.t]).n === cur && !isPlace(fix, m);
-			})
-				.sort(function (x, y) { return x[M.t] - y[M.t]; }).forEach(function (m) {
-					// (build 148: a game-only row counts once it has points (a finished season's take the rules); the current
-					// season's join through the mod's own count (seasonNums), as before)
-					if (m[M.nat] && deltaOf(fix, m) === null) return;
-					nums[0]++;
-					if (m[M.win]) {
-						nums[1]++;
-						run++;
-						lost = 0;
-						if (run > nums[6]) nums[6] = run;
-					} else {
-						lost++;
-						run = 0;
-						if (lost > nums[8]) nums[8] = lost;
-					}
-					nums[9] = run ? run : -lost;
-					nums[2] += m[M.k] || 0; nums[3] += m[M.d] || 0; nums[4] += m[M.a] || 0;
-					var dl = deltaOf(fix, m) || 0;
-					nums[5] += dl;
-					if (dl > nums[7]) nums[7] = dl;
-				});
-			// the chart's points (one per ranked match of the season, oldest first, as rank-history.html draws them) with
-			// their matches: [match id, hero, win, rank points, k, d, a, badge after, placement, demotion protection used,
-			// souls, start, 1 when the points are the season's rules (build 149: "~")]
-			var byT = {};
-			both[0].d.forEach(function (m) { if (m[M.mode] === 4 && m[M.t]) byT[m[M.t]] = m; });
-			var hover = mine.map(function (point) {
-				var m = byT[point[0]];
-				return m ? [m[M.id] > 0 ? m[M.id] : 0, m[M.hero], m[M.win], deltaOf(fix, m), m[M.k] || 0, m[M.d] || 0,
-					m[M.a] || 0, point[2], m[M.cal] || 0, m[M.prot] || 0, m[M.nw] || 0, point[0],
-					typeof m[M.delta] !== "number" && fix.calc[m[M.id]] ? 1 : 0] :
-					[0, 0, -1, null, 0, 0, 0, point[2], 0, 0, 0, point[0]];
-			});
-			var seasonList = DLRPage.seasons(), start = 0, nextStart = 0;
-			seasonList.forEach(function (season, index) {
-				if (season.n === cur) { start = season.start; nextStart = seasonList[index + 1] ? seasonList[index + 1].start : 0; }
-			});
-			// (build 146: t0 / t1 the shown season's start and the next one's: the mod adds only its own matches in between)
-			return { t0: start, t1: nextStart, s: cur, ss: seasons, p: out.map(function (point) {
-				return Math.round(point[1] * 100) / 100;
-			}), b: out.length ? [out[0][2], out[out.length - 1][2]] : [0, 0], st: nums, hm: hover };
+			if (season && !seasons.includes(season))
+				return { t0: 0, t1: 0, s: season, ss: seasons, p: [], b: [0, 0], st: null, hm: [] };
+			var shown = season && seasons.includes(season) ? season : seasons[seasons.length - 1] || 0;
+			var points = curve.filter(function (point) { return point[3] === shown; });
+			var line = thinned(points);
+			var ranked = all.filter(function (m) { return m[M.mode] === 4 && m[M.t]; });
+			var atStart = new Map();
+			ranked.forEach(function (m) { atStart.set(m[M.t], m); });
+			var rated = ranked.filter(function (m) {
+				return DLRPage.seasonAt(m[M.t]).n === shown && !isPlace(fix, m);
+			}).sort(function (a, b) { return a[M.t] - b[M.t]; });
+			var known = DLRPage.seasons(), at = known.findIndex(function (one) { return one.n === shown; });
+			return {
+				t0: at < 0 ? 0 : known[at].start,
+				t1: at >= 0 && known[at + 1] ? known[at + 1].start : 0,
+				s: shown,
+				ss: seasons,
+				p: line.map(function (point) { return Math.round(100 * point[1]) / 100; }),
+				b: line.length ? [line[0][2], line[line.length - 1][2]] : [0, 0],
+				st: seasonNumbers(rated, fix),
+				hm: points.map(function (point) { return hoverRow(point, atStart.get(point[0]), fix); })
+			};
 		});
 	}
 
-	return { M: M, rankPoints: rankPoints, heroPoints: heroPoints, rankedFix: rankedFix, isPlace: isPlace, deltaOf: deltaOf, history: history,
-		rankHistory: rankHistory, matches: matches, streaks: streaks, row: row, summary: summary, builds: builds,
-		cachedBuilds: cachedBuilds, matchStats: matchStats, awards: awards, awardTodo: awardTodo, awardsKnown: awardsKnown, matchAwards: matchAwards, shortBuilds: shortBuilds, timeline: timeline, mateIds: mateIds, partyOf: partyOf, heroRows: heroRows, matchRows: matchRows, mateRows: mateRows, heroStats: heroStats,
-		stats: stats, deathModel: deathModel, withKda: withKda, sbGames: sbGames, needTeams: needTeams,
-			vanCounts: vanCounts, setNl: setNl, keptFirst: keptFirst, best: best, rankPoints: rankPoints, itemStats: itemStats, mates: mates, mateRanks: mateRanks, mateNames: mateNames,
-			mateHeroes: mateHeroes, sortMatches: sortMatches, fillStats: fillStats, counted: counted,
-			keepHistory: keepHistory, readKept: readKept,
-		keepNatives: keepNatives, natives: natives, withNatives: withNatives, dayCounts: dayCounts, idNatives: idNatives,
-			pruneNatives: pruneNatives, clearNatives: clearNatives,
-		itemCards: itemCards, compactItem: compactItem, habits: habits, records: records, vsRank: vsRank,
-			vsRankHeroes: vsRankHeroes, detailRecords: detailRecords };
+	// ---------- what bridge-*.js and the tests use (DLRPV) ----------
+	var shared = { M: M };
+	function share(list) {
+		list.forEach(function (one) { shared[one.name] = one; });
+	}
+	// kept histories and the game's matches
+	share([history, readKept, keepHistory, keptFirst, keepNatives, natives, withNatives, idNatives, pruneNatives,
+		clearNatives, withKda]);
+	// which matches, rows, summaries
+	share([counted, matches, sortMatches, fillStats, streaks, row, summary, dayCounts, best, habits, records]);
+	// ranked
+	share([rankedFix, isPlace, deltaOf, rankPoints, heroPoints, rankHistory]);
+	// matches' details
+	share([builds, cachedBuilds, matchStats, shortBuilds, timeline, awards, awardTodo, awardsKnown, matchAwards]);
+	// heroes, items, stats
+	share([heroStats, stats, deathModel, detailRecords, itemStats, itemCards, compactItem, vsRank, vsRankHeroes,
+		heroRows, matchRows]);
+	// teammates and game-only scoreboards
+	share([mates, mateRows, mateIds, partyOf, mateRanks, mateNames, mateHeroes, sbGames, needTeams, vanCounts,
+		setNl]);
+	return shared;
 })();
