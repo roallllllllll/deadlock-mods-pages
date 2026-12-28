@@ -1672,7 +1672,7 @@ var DLRPV = (function () {
 	// has no such match of his) }; vsRankHeroes -> [[hero, your games, wins, k, d, a, souls, hero damage, their games,
 	// wins, k, d, a, souls, hero damage]] (k .. hero damage a game; your VR_HEROES most played heroes in that time) as
 	// rows, and rank: { hero: [their games, wins, k, d, a, souls, hero damage] } for every hero
-	var VR_DAYS = 60, VR_MIN = 10, VR_KEEP = 12 * HOUR, VR_HEROES = 6, XH_KEEP = 3 * DAYMS, XH_DAYS = 30;
+	var VR_DAYS = 60, VR_MIN = 10, VR_KEEP = 12 * HOUR, VR_HEROES = 9, XH_KEEP = 3 * DAYMS, XH_DAYS = 30;
 	function vrSince(days) {
 		return Math.floor(Date.now() / DAYMS) * 86400 - (days || VR_DAYS) * 86400;
 	}
