@@ -1,5 +1,5 @@
 // Ranks and players: the badges of player lists ("ranks", "allbadges"), the smurf mark's totals ("meta"), the party
-// marks ("party") and one player's profile ("profile", with the leaderboard place).
+// marks ("party", kept for the post-game screen: "pkeep" / "pmarks") and one player's profile ("profile", with the leaderboard place).
 //
 // Ranked seasons (rank points scale, which season is on) come from shared.js. Badges go out as a code: a job with sz=1
 // (mod builds that know seasons) gets a badge whose player has no ranked match in the current season yet as badge + 1000
@@ -379,6 +379,38 @@ jobs.party = function (job) {
 			marks(groups, { st: 2, ph: history.e.length, pn: history.n, pf: history.f, pd: history.d });
 		});
 	});
+};
+
+// The marks the mod showed in a match's player list, for its post-game screen (another screen of the game, which only
+// shares this storage): { at, l: [{ a: line-up, m: { account: [color number, party size] } }] }, newest first.
+var MARKS_KEY = "dlr_pmarks", MARKS_KEPT = 10;
+
+function keptMarks() {
+	var kept = Kept.young(MARKS_KEY, PARTY_KEEP_MS);
+	return (kept && kept.l) || [];
+}
+
+jobs.pkeep = function (job) {
+	var line = job.accounts("a").sort(), marks = {};
+	String(job.P.get("m") || "").split(",").forEach(function (mark) {
+		var part = mark.split(".");
+		if (part.length === 3) marks[part[0]] = [Number(part[1]), Number(part[2])];
+	});
+	var others = keptMarks().filter(function (match) { return match.a.join() !== line.join(); });
+	Kept.save(MARKS_KEY, { at: Date.now(), l: [{ a: line, m: marks }].concat(others).slice(0, MARKS_KEPT) });
+	job.done();
+};
+
+// The accounts asked about (one team) are a match's when all but one at most are in its line-up (at least 4)
+jobs.pmarks = function (job) {
+	var accs = job.accounts(), need = Math.max(4, accs.length - 1), out = {};
+	var match = keptMarks().filter(function (kept) {
+		return accs.filter(function (acc) { return kept.a.indexOf(acc) >= 0; }).length >= need;
+	})[0];
+	accs.forEach(function (acc) {
+		if (match && match.m[acc]) out[acc] = match.m[acc];
+	});
+	job.send({ k: "pm", d: out }, 1);
 };
 
 // ===== leaderboard =====
